@@ -8,8 +8,8 @@ Thư mục này là **bản copy riêng** của userscript đã sửa. Từ nay 
 
 | File | Nội dung |
 |---|---|
-| `pancake-send-lite.user.js` | Bản sửa, `@version 1.93.16-w200.127` (nội bộ gọi là **1.93.16**) |
-| `test-verify.mjs` | Bộ test của riêng bản này — đọc chính file userscript **trong thư mục này** (506 kịch bản) |
+| `pancake-send-lite.user.js` | Bản sửa, `@version 1.93.17-w200.128` (nội bộ gọi là **1.93.17**) — HTTP/1.1 ⇒ tin chữ ưu tiên làn **Socket** (tự tắt sau 8 ca trượt) |
+| `test-verify.mjs` | Bộ test của riêng bản này — đọc chính file userscript **trong thư mục này** (532 kịch bản) |
 | `docs/SLOW-ACK-RECOVERY.md` | Logic phục hồi ACK chậm: 3 lớp, 4 lỗ hổng đã vá, cách nghiệm thu |
 | `docs/SEND-PATH-EXT-VS-SCRIPT.md` | Đối chiếu hợp đồng extension Pancake v2 `0.5.62` ↔ script (bản đã đánh dấu "ĐÃ SỬA") |
 | `docs/TAIL-SPEEDUP.md` | **Đuôi lô 169 s** của lô 19:15: số đo, chẩn đoán, 3 thay đổi C1–C3, cách đọc log lô sau |
@@ -154,6 +154,8 @@ Xoá sổ khi cần: `localStorage.removeItem('ssb_dead_conv_v1')` rồi F5 (t�
 | `🛟 … chuyển Extension 1 lần` | > 0 khi có ACK rejected | 0 ⇒ B1 chưa ăn |
 | `✅ Socket đã sync x/y page sau Nms` | `N` > 0, `x = y` ở lô đầu phiên | 0–20 ms ⇒ B2 chưa ăn |
 | `🌐 … đi http/1.1 ⇒ chỉ 6 kết nối: siết …` | hiện **đúng 1 lần** khi origin là HTTP/1.1; `__ssbWire()` cho `lanes.api = 6` | không hiện ⇒ W2 chưa đọc được giao thức (xem `__ssbWire().proto`); `lanes.api = 96` ⇒ W4 chưa siết lại |
+| `🔀 HTTP/1.1 ⇒ ưu tiên làn SOCKET cho tin chữ …` | hiện **đúng 1 lần** khi origin là HTTP/1.1 **và** socket page đã sẵn sàng | không hiện ⇒ vẫn đi API trước (5,6 tin/s); hiện rồi mà lô vẫn chậm ⇒ đọc dòng cuối lô xem `Socket:` có tin nào không |
+| `🔀 Làn Socket: N lần thử, 0 lần tới ⇒ trả thứ tự về API` | chỉ hiện khi Socket trượt 8 ca liên tiếp | hiện sớm ⇒ làn Socket của page đang chết, không phải lỗi bản này (xem `pageSocketUsable`) |
 | `⏳ Đuôi chờ xác nhận … lâu nhất X s` | giảm mạnh so với lô trước (169,1 s ở lô 19:15) | không giảm ⇒ đọc `đuôi chờ ngắn … N ca` / `Ext dò … tạm đóng K lần` để biết C1–C2 có ăn |
 | `🔒 Tạm đóng dò global_id qua Extension … nghỉ 30s` | chỉ hiện khi Ext thật sự chết | hiện ở lô Ext sống ⇒ nâng `TIMEOUT_MAX` 24 → 40 |
 | `🧭 … · bỏ lệnh dò Ext thứ 2 … N ca` | ≥ 0; > 0 khi làn dò ngập | — |

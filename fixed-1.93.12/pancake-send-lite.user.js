@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BOTFAKE LITE (Wave 200 · Tab + Clipboard)
 // @namespace    salescript
-// @version      1.93.16-w200.127
+// @version      1.93.17-w200.128
 // @description  BOTFAKE — nền v1.91.72 Tab + Clipboard, điều phối Wave 200 cục bộ trong tab Pancake (4 làn chính + 2 làn bù song song).
 // @author       SALESCRIPT
 // @match        https://pancake.vn/*
@@ -62,7 +62,7 @@
   /* ============================ HẰNG SỐ ============================ */
 
   const PANEL_ID = 'ssb-root';          // ssb = SaleScript Bulk — không đụng pk-*/adj-*/pancake-* của script khác
-  const APP_VERSION = '1.93.16-W200.127'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
+  const APP_VERSION = '1.93.17-W200.128'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
   const STYLE_ID = 'ssb-style';
 
   const MAX_NAME_LIST = 12;             // số tên hiển thị khi xác nhận
@@ -8012,6 +8012,46 @@
     };
   }
 
+  /** [v1.93.17] HÀM THUẦN: thứ tự kênh gửi tuỳ giao thức của origin + trạng thái Socket của page.
+   *  Lý do: HTTP/1.1 chỉ cho 6 kết nối ⇒ làn API tối đa 6/1,07 s ≈ **5,6 tin/s**, trong khi làn
+   *  Socket đi trên **1 WebSocket** (nhiều khung cùng lúc) — đây là đường duy nhất còn nhanh.
+   *  Chỉ đổi THỨ TỰ, không đổi payload/đường gửi nào; comment không đi Socket (giữ nguyên). */
+  function wireOrderPlan(proto, convType, sockReady) {
+    const base = (convType === 'comment') ? ['api', 'ext'] : ['api', 'ext', 'socket'];
+    if (!/^http\/1/i.test(String(proto || ''))) return base;
+    if (convType === 'comment' || !sockReady) return base;
+    return ['socket'].concat(base.filter((x) => x !== 'socket'));
+  }
+
+  /** [v1.93.17] CỔNG TỔNG: lượt này có đưa Socket lên đầu không? TỰ SỬA SAI — 8 lần thử Socket
+   *  liên tiếp mà 0 lần tới được thì trả thứ tự về API cho phần còn lại (không kéo chậm cả lô). */
+  function wireSocketFirst(conv) {
+    if (!WIRE.h1) return false;
+    if (!conv || conv.type === 'comment') return false;
+    if (WIRE.sockGiveUp) return false;
+    const n = WIRE.sockTry | 0, ok = WIRE.sockOk | 0;
+    if (n >= 8 && ok === 0) {
+      WIRE.sockGiveUp = true;
+      try {
+        logLine('🔀 Làn Socket: ' + n + ' lần thử, 0 lần tới ⇒ trả thứ tự về API cho phần còn lại'
+          + ' (Socket vẫn là kênh dự phòng cuối như cũ)');
+      } catch (e) { /* ignore */ }
+      return false;
+    }
+    return socketPrefReady(conv);
+  }
+
+  /** Socket của page đã sẵn sàng để ưu tiên chưa? (giữ NGUYÊN mọi điều kiện an toàn sẵn có) */
+  function socketPrefReady(conv) {
+    try {
+      const pid = String((conv && (conv.pageId || String(conv.id || '').split('_')[0])) || '');
+      if (!pid) return false;
+      if (!pageSocketUsable(pid)) return false;      // page đã chứng minh ACK chết / làm mất tin ⇒ không ưu tiên
+      if (isPageSocketReady(pid)) return true;        // socket đã sync
+      try { return !!socketWarmPromises[pid]; } catch (e2) { return false; }
+    } catch (e) { return false; }
+  }
+
   function wireReadProto() {
     try {
       return wirePickProto(performance.getEntriesByType('resource'), location.host);
@@ -8489,7 +8529,18 @@
       socket: () => sendViaSocket(conv, text, photo, ctx),
       ext: () => sendViaExtension(conv, text, photo, ctx),
     };
-    const order = (conv.type === 'comment') ? ['api', 'ext'] : ['api', 'ext', 'socket'];
+    /* [v1.93.17] Trần kết nối thật quyết định thứ tự kênh: HTTP/1.1 ⇒ làn API chỉ còn
+     * ~5,6 tin/s (6 kết nối × 1/1,07 s, xem docs/CHAM-DI-2026-12-01.md §15), nên khi Socket của
+     * page đã sẵn sàng thì đưa Socket lên đầu. h2/h3 ⇒ giữ nguyên ['api','ext','socket']. */
+    const sockFirst = wireSocketFirst(conv);
+    const order = wireOrderPlan(sockFirst ? WIRE.proto : '', conv.type, sockFirst);
+    if (sockFirst && !WIRE.orderLogged) {
+      WIRE.orderLogged = true;
+      try {
+        logLine('🔀 HTTP/1.1 ⇒ ưu tiên làn SOCKET cho tin chữ (API chỉ còn ~5,6 tin/s vì 6 kết nối).'
+          + ' API vẫn là đường dự phòng; Socket chưa sẵn sàng thì vẫn đi API như cũ.');
+      } catch (e0) { /* ignore */ }
+    }
     let seq;
     if (opts.plan && opts.plan.length) {
       seq = opts.plan.slice();
@@ -8627,6 +8678,7 @@
         ctx.triedChannels = triedCh.slice();
         return { ok: false, sent: false, deferredToExt: true, deferredCtx: ctx };
       }
+      if (ch === 'socket') WIRE.sockTry = (WIRE.sockTry | 0) + 1;
       const r = (ch === 'api')
         ? await channels[ch]()
         : (ctx.fullLoaded && ctx.gidResolved
@@ -8641,6 +8693,7 @@
         return { ok: false, sent: false, deferredToExt: true, deferredCtx: ctx };
       }
       if (r.ok) {
+        if (ch === 'socket') WIRE.sockOk = (WIRE.sockOk | 0) + 1;
         markChannel(conv.id, ch);
         return { ok: true, id: r.id || '', sendBy: r.sendBy || ch, sent: true, fired: !!r.fired };
       }

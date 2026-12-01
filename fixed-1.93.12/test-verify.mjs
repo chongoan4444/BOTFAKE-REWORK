@@ -2290,8 +2290,77 @@ check('J4 chẩn đoán globalId in số ca dùng "đuôi chờ ngắn" và số
     /setInterval\(function \(\) \{ try \{ if \(WIRE\.h1\) wireApplyCaps\(\); \}/.test(STRIPPED), true);
   check('P5 có hàm chẩn đoán __ssbWire()',
     /window\.__ssbWire = function \(\)/.test(STRIPPED), true);
-  check('P5 header version đã lên 1.93.16',
-    /@version\s+1\.93\.16-w200\.127/.test(SRC), true);
+  check('P5 header version đã lên 1.93.17',
+    /@version\s+1\.93\.17-w200\.128/.test(SRC), true);
+}
+
+/* P6) [v1.93.17] THỨ TỰ KÊNH theo giao thức: HTTP/1.1 ⇒ Socket lên đầu (API chỉ ~5,6 tin/s).
+ *     `wireOrderPlan` là hàm THUẦN: chỉ đổi THỨ TỰ, không đổi payload/đường gửi nào. */
+{
+  const orderCode = [
+    extractFn('wireOrderPlan'),
+    'return { wireOrderPlan };',
+  ].join('\n\n');
+  const { wireOrderPlan } = new Function(orderCode)();
+
+  const h1 = wireOrderPlan('http/1.1', 'normal', true);
+  check('P6 HTTP/1.1 + socket sẵn sàng ⇒ Socket lên ĐẦU', h1[0], 'socket');
+  check('P6 HTTP/1.1 ⇒ vẫn còn API làm dự phòng', h1.indexOf('api') > -1, true);
+  check('P6 HTTP/1.1 ⇒ vẫn còn Ext làm dự phòng', h1.indexOf('ext') > -1, true);
+  check('P6 không nhân đôi kênh nào', h1.length, 3);
+
+  const h2 = wireOrderPlan('h2', 'normal', true);
+  check('P6 HTTP/2 ⇒ GIỮ NGUYÊN thứ tự cũ (API trước)', h2[0], 'api');
+  check('P6 HTTP/2 ⇒ đủ 3 kênh', h2.join(','), 'api,ext,socket');
+
+  const h1NoSock = wireOrderPlan('http/1.1', 'normal', false);
+  check('P6 HTTP/1.1 nhưng Socket CHƯA sẵn sàng ⇒ ÔM thứ tự cũ', h1NoSock[0], 'api');
+
+  const comment = wireOrderPlan('http/1.1', 'comment', true);
+  check('P6 bình luận (comment) ⇒ KHÔNG dùng Socket', comment.indexOf('socket'), -1);
+  check('P6 bình luận ⇒ vẫn API trước', comment[0], 'api');
+
+  check('P6 không đọc được giao thức ⇒ thứ tự cũ', wireOrderPlan('', 'normal', true)[0], 'api');
+  check('P6 HTTP/3 ⇒ thứ tự cũ (ghép kênh)', wireOrderPlan('h3', 'normal', true)[0], 'api');
+
+  /* Kiểm trên CODE THẬT: sendOne phải dùng hàm này và có cổng an toàn. */
+  check('P6 sendOne dùng wireOrderPlan để chọn thứ tự kênh',
+    /const order = wireOrderPlan\(sockFirst \? WIRE\.proto : '', conv\.type, sockFirst\);/.test(STRIPPED), true);
+  check('P6 sendOne lấy quyết định từ cổng tổng wireSocketFirst',
+    /const sockFirst = wireSocketFirst\(conv\);/.test(STRIPPED), true);
+  check('P6 socketPrefReady tôn trọng pageSocketUsable (page ACK chết thì không ưu tiên)',
+    /if \(!pageSocketUsable\(pid\)\) return false;/.test(STRIPPED), true);
+
+  /* CỔNG TỔNG + TỰ SỬA SAI: kiểm HÀNH VI thật (không chỉ grep), tiêm phụ thuộc bằng tham số. */
+  const mkGate = (WIRE, readyFlag, log) => new Function('WIRE', 'logLine', 'socketPrefReady',
+    'return ' + extractFn('wireSocketFirst'))(WIRE, log, () => readyFlag);
+  const ready = () => ({ sockTry: 0, sockOk: 0, h1: true });
+  let logs = [];
+  let W1 = ready();
+  let gate = mkGate(W1, true, (m) => logs.push(m));
+  check('P6 cổng: HTTP/1.1 + socket sẵn sàng ⇒ bật ưu tiên Socket', gate({ type: 'normal' }), true);
+  check('P6 cổng: comment ⇒ không ưu tiên Socket', gate({ type: 'comment' }), false);
+  let W2 = ready(); W2.h1 = false;
+  check('P6 cổng: origin HTTP/2 ⇒ không ưu tiên Socket', mkGate(W2, true, () => {})({ type: 'normal' }), false);
+  let W3 = ready();
+  check('P6 cổng: page chưa sẵn sàng Socket ⇒ không ưu tiên',
+    mkGate(W3, false, () => {})({ type: 'normal' }), false);
+  // 8 lần thử, 0 lần tới ⇒ tự tắt và ghi log đúng 1 lần
+  let W4 = ready(); W4.sockTry = 8; W4.sockOk = 0; logs = [];
+  gate = mkGate(W4, true, (m) => logs.push(m));
+  check('P6 cổng: 8 lần thử / 0 lần tới ⇒ TỰ TẮT ưu tiên Socket', gate({ type: 'normal' }), false);
+  check('P6 cổng: đặt cờ sockGiveUp', W4.sockGiveUp, true);
+  check('P6 cổng: chỉ log 1 lần khi tự tắt', logs.length, 1);
+  check('P6 cổng: log nói rõ trả về API', /về API/.test(logs[0] || ''), true);
+  check('P6 cổng: sau khi tắt thì giữ nguyên tắt', gate({ type: 'normal' }), false);
+  // 8 lần thử, CÓ 1 lần tới ⇒ vẫn ưu tiên (không tắt oan)
+  let W5 = ready(); W5.sockTry = 8; W5.sockOk = 1;
+  check('P6 cổng: 8 lần thử / 1 lần tới ⇒ VẪN ưu tiên Socket',
+    mkGate(W5, true, () => {})({ type: 'normal' }), true);
+  check('P6 đếm số lần thử Socket trong vòng thử kênh',
+    /if \(ch === 'socket'\) WIRE\.sockTry = \(WIRE\.sockTry \| 0\) \+ 1;/.test(STRIPPED), true);
+  check('P6 đếm số lần Socket tới được',
+    /if \(ch === 'socket'\) WIRE\.sockOk = \(WIRE\.sockOk \| 0\) \+ 1;/.test(STRIPPED), true);
 }
 
 if (fails.length) {
