@@ -13,6 +13,7 @@ Thư mục này là **bản copy riêng** của userscript đã sửa. Từ nay 
 | `docs/SLOW-ACK-RECOVERY.md` | Logic phục hồi ACK chậm: 3 lớp, 4 lỗ hổng đã vá, cách nghiệm thu |
 | `docs/SEND-PATH-EXT-VS-SCRIPT.md` | Đối chiếu hợp đồng extension Pancake v2 `0.5.62` ↔ script (bản đã đánh dấu "ĐÃ SỬA") |
 | `docs/TAIL-SPEEDUP.md` | **Đuôi lô 169 s** của lô 19:15: số đo, chẩn đoán, 3 thay đổi C1–C3, cách đọc log lô sau |
+| `tools/check-protocol-3.js` | Bản sửa của bản 2 (bản 2 in "(không đo được)" vì bộ đệm Resource Timing đầy 250 entry và vì khác miền thiếu `Timing-Allow-Origin`): nâng/xoá bộ đệm, `PerformanceObserver`, chờ entry, chốt "chỉ Pancake 1.1" hay "cả hệ thống 1.1" |
 | `tools/check-protocol-2.js` | Phân biệt HTTP/1.1 do **máy/đường mạng** (proxy/VPN/diệt virus) hay do **Pancake/CDN**: so `nextHopProtocol` của Pancake với Google/jsDelivr + kiểm chéo bằng `curl --http2` |
 | `tools/check-protocol.js` | Dán vào Console tab pancake.vn: in bảng host × giao thức (`h2`/`h3`/`http/1.1`) để biết API có bị trần 6 kết nối (~5,5 tin/s) hay không |
 | `tools/har-slim.mjs` | Thu nhỏ HAR để vừa giới hạn 25 MB của repo (6–13 MB → 0,3–1 MB), tự che `access_token`/`fb_dtsg`/cookie, đọc được cả HAR **đã bị cắt** (`--repair`) |
