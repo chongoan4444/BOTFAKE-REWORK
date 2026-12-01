@@ -338,8 +338,8 @@ Dòng `📷 bind fbId` nay có thêm đuôi:
 | tinnhanthread | 10-28 | 24 | **1** | **2 ms** | — | 19 | h2 | 203.171.22.30 |
 | send50 | 12-01 11:21 | 4 | 4 | 5 ms | 448 ms | 4 | h1.1 | 113.20.119.41 |
 | send100 | 12-01 | 5 | 5 | 3 ms | 374 ms | 5 | h1.1 | — |
-| send | 11-24 | 51 | 9 | **16 675 ms** | 944 ms | 51 | h1.1 | 113.20.119.x |
-| send400 | 12-01 10:40 | 143 | **6** | **16 875 ms** | 1 071 ms | **96** | h1.1 | 203.205.11.134 |
+| send | 11-24 | 51 | 9 | **16 676 ms** | 944 ms | 7 | h1.1 | 113.20.119.x |
+| send400 | 12-01 10:40 | 143 | **6** | **16 876 ms** | 1 071 ms | **7** | h1.1 | 203.205.11.134 |
 
 Dấu hiệu phân biệt (HAR của Chrome **không ghi** `httpVersion`): header `Connection` /
 `Transfer-Encoding` **bị cấm trong HTTP/2** ⇒ có mặt = HTTP/1.1, vắng cả hai = HTTP/2.
@@ -387,6 +387,27 @@ Chỉ đổi **số làn**, không đổi thứ tự kênh, không đổi phán 
 | `chưa có mẫu` / `kẹp 0` | chưa đủ 8 request ⇒ chưa kết luận, vẫn 96 làn (không bóp oan) |
 | `server TB` lớn (≫ 1 000 ms) | lúc đó mới là **Pancake chậm thật** — khác hẳn `blocked` lớn |
 
-**Nghiệm thu:** chạy 1 lô ≥ 100 tin, đọc `blocked max`. Trước: **16 875 ms**. Sau: phải **< 50 ms**
+### 9.5 Sửa lại con số cũ (đo lại ngày 2026-11-11)
+
+| chỗ | ghi cũ | **đúng** | vì sao sai |
+|---|---|---|---|
+| bảng 9.1 dòng `send` | cùng bay max **51** | **7** | 51 là *tổng số lệnh*, không phải số đang bay |
+| bảng 9.1 dòng `send400` | cùng bay max **96** | **7** | 96 là *số làn cấu hình*, không phải số đang bay thật |
+| bảng đối chiếu 25 HAR | `guicau` 10,0 tin/s | **bỏ** | `guicau.har` **không có lệnh gửi tin nào**: 129 `fill_admin_name` + 155 `contents/facebook` |
+
+Đo lại bằng bộ lọc chặt (`POST`, `…/conversations/<id>/messages`, body có `reply_inbox`):
+
+| HAR | ngày | n | wall | tin/s | `wait` p50 |
+|---|---|---|---|---|---|
+| tinnhanthread | 10-28 | 24 | 2,2 s | **10,7** | 912 ms |
+| send100 | 12-01 | 5 | 0,6 s | 7,9 | 374 ms |
+| send50 | 12-01 | 4 | 0,6 s | 7,2 | 448 ms |
+| send400 | 12-01 | 143 | 28,0 s | 5,1 | 1 071 ms |
+| send | 11-24 | 51 | 12,9 s | 4,0 | 944 ms |
+
+Phân tích đầy đủ "nếu buộc phải đi HTTP/1.1 thì còn đạt tốc độ nào" — trần 6 ống, `wait` theo tải,
+3 chỗ lãng phí, và vì sao chỉ Socket mới vượt được: **`docs/HTTP1-TOC-DO.md`**.
+
+**Nghiệm thu:** chạy 1 lô ≥ 100 tin, đọc `blocked max`. Trước: **16 876 ms**. Sau: phải **< 50 ms**
 (tương đương `send50.har` = 5 ms). Nếu `blocked` vẫn lớn mà `làn API 6 (kẹp 6)` ⇒ có nguồn thứ hai
 cùng mở kết nối tới `pancake.vn` (tab khác / Extension), phải đóng lại rồi đo lại.
