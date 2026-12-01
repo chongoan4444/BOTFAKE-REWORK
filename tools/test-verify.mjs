@@ -1916,20 +1916,25 @@ check('reset đầu lượt phải xoá CẢ HAI chỉ mục của danh sách g�
   // ── noteApiProtocol: chạy với Resource Timing GIẢ, đối chiếu số học ─────
   {
     const noteSrc = extractFn('noteApiProtocol');
+    /* [W124b] GIẢ LẬP PHẢI ĐÚNG SPEC: `performance.now()`, `timeOrigin` và mọi mốc
+     * `startTime/requestStart/responseStart/responseEnd` của Resource Timing đều là
+     * **số mili-giây TƯƠNG ĐỐI từ lúc tab mở** — KHÔNG phải epoch như `Date.now()`.
+     * Test cũ cho `responseEnd = Date.now()` (sai spec) nên đã che mất lỗi "so
+     * Date.now() với mốc tương đối" ⇒ bộ đo thật đếm 0 mẫu mà test vẫn xanh. */
+    const NOW_REL = 600000;   // tab đã mở 10 phút
     const mkNote = (entries) => {
       const ctl = { h2: 0, h11: 0, unknown: 0, blockedMsTotal: 0, blockedN: 0, blockedMax: 0,
-                    waitMsTotal: 0, waitN: 0, cappedAt: 0, lastChangeAt: 0 };
+                    waitMsTotal: 0, waitN: 0, cappedAt: 0, lastChangeAt: 0, seen: 0 };
       let called = 0;
-      const perf = { getEntriesByType: () => entries };
-      const fn = new Function('performance', 'apiProtoCtl', 'applyApiProtoCap', 'Date',
-        noteSrc + '\nreturn noteApiProtocol;')(perf, ctl, () => { called++; }, Date);
+      const perf = { now: () => NOW_REL, getEntriesByType: () => entries };
+      const fn = new Function('performance', 'apiProtoCtl', 'applyApiProtoCap',
+        noteSrc + '\nreturn noteApiProtocol;')(perf, ctl, () => { called++; });
       return { fn, ctl, get called() { return called; } };
     };
-    const now = Date.now();
     const ent = (proto, blocked, wait, name) => ({
       name: name || 'https://pancake.vn/api/v1/pages/1/conversations/2/messages?x=1',
       nextHopProtocol: proto, startTime: 1000, requestStart: 1000 + blocked,
-      responseStart: 1000 + blocked + wait, responseEnd: now - 100,
+      responseStart: 1000 + blocked + wait, responseEnd: NOW_REL - 100,
     });
 
     // (1) đếm đúng h2 / h1.1, blocked/wait đúng công thức HAR
@@ -1954,10 +1959,19 @@ check('reset đầu lượt phải xoá CẢ HAI chỉ mục của danh sách g�
     t3.fn();
     check('[W124] bộ lọc chỉ nhận /messages(\?|$) — 1 mẫu, không phải 3', t3.ctl.h11, 1);
     // (4) entry già (>3 s) bị bỏ ⇒ không đo số cũ
-    const old = ent('http/1.1', 16000, 1000); old.responseEnd = now - 60000;
+    const old = ent('http/1.1', 16000, 1000); old.responseEnd = NOW_REL - 60000;
     const t4 = mkNote([old]);
     t4.fn();
     check('[W124] entry cũ hơn 3 s bị bỏ qua', t4.ctl.h11, 0);
+    /* [W124b] CA HỒI QUY: nếu ai đó lại so `Date.now()` với mốc tương đối thì MỌI entry
+     * bị bỏ và `vẫn ra h11 = 0` — trùng hợp với ca (4) ở trên. Phân biệt bằng `seen`:
+     * entry tươi phải được ĐỌC (seen > 0), còn entry cũ thì không. */
+    const t5 = mkNote([ent('http/1.1', 16875, 1013)]);
+    t5.fn();
+    check('[W124b] entry TƯƠI phải được đọc (seen = 1)', t5.ctl.seen, 1);
+    check('[W124b] entry TƯƠI phải ra đúng 1 mẫu h1.1', t5.ctl.h11, 1);
+    /* và bản thân ca cũ: entry cũ KHÔNG được đọc */
+    check('[W124b] entry CŨ không được đọc (seen = 0)', t4.ctl.seen, 0);
     // (5) không có performance ⇒ không văng
     {
       const ctl = { h2: 0, h11: 0, unknown: 0, blockedMsTotal: 0, blockedN: 0, blockedMax: 0,

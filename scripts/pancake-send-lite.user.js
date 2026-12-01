@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BOTFAKE LITE (Wave 200 · Tab + Clipboard)
 // @namespace    salescript
-// @version      1.93.11-w200.124
+// @version      1.93.11-w200.124b
 // @description  BOTFAKE — nền v1.91.72 Tab + Clipboard, điều phối Wave 200 cục bộ trong tab Pancake (4 làn chính + 2 làn bù song song).
 // @author       SALESCRIPT
 // @match        https://pancake.vn/*
@@ -62,7 +62,7 @@
   /* ============================ HẰNG SỐ ============================ */
 
   const PANEL_ID = 'ssb-root';          // ssb = SaleScript Bulk — không đụng pk-*/adj-*/pancake-* của script khác
-  const APP_VERSION = '1.93.11-W200.124'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
+  const APP_VERSION = '1.93.11-W200.124b'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
   const STYLE_ID = 'ssb-style';
 
   const MAX_NAME_LIST = 12;             // số tên hiển thị khi xác nhận
@@ -7354,7 +7354,7 @@
     return result;
   }
 
-  /* ═══ [1.93.11-W200.124] TRẦN 6 KẾT NỐI CỦA HTTP/1.1 — ĐO ĐƯỢC, KHÔNG ĐOÁN ═══
+  /* ═══ [1.93.11-W200.124b] TRẦN 6 KẾT NỐI CỦA HTTP/1.1 — ĐO ĐƯỢC, KHÔNG ĐOÁN ═══
    * Log + HAR ngày 2026-12-01 (5 file, 158 lệnh gửi) đo bằng Chrome DevTools HAR:
    *   file        ngày        n    giao thức   kết nối TCP   blocked p50   lệnh/s
    *   tinnhanthread 10-28     24   HTTP/2         1            2 ms        20,9
@@ -7384,6 +7384,7 @@
     waitMsTotal: 0, waitN: 0,      // thời gian SERVER xử lý (responseStart − requestStart)
     cappedAt: 0,                   // 0 = chưa kẹp; >0 = làn trần đã bị kẹp xuống mức này
     lastChangeAt: 0,
+    seen: 0,                       // số entry Resource Timing đã đọc (để biết bộ đo CÓ CHẠY)
   };
   /** Đọc giao thức + thời gian xếp hàng của request VỪA xong, từ Resource Timing.
    *  `nextHopProtocol` là nguồn DUY NHẤT cho biết h2 hay http/1.1 — HAR của Chrome
@@ -7393,15 +7394,26 @@
     try {
       if (typeof performance === 'undefined' || typeof performance.getEntriesByType !== 'function') return;
       const list = performance.getEntriesByType('resource');
-      /* Chỉ xét entry MỚI: entry cuối cùng có `responseEnd` trong 3 s qua. Đếm mỗi entry
-       * đúng một lần bằng `_bfSeen` để không thổi phồng số mẫu khi hàm chạy nhiều lần. */
-      const now = Date.now();
+      /* Chỉ xét entry MỚI. Đếm mỗi entry đúng một lần bằng `_bfSeen` để không thổi phồng
+       * số mẫu khi hàm chạy nhiều lần.
+       *
+       * ⚠️ [W124b] LỖI ĐÃ SỬA — ĐỪNG DÙNG `Date.now()` ĐỂ SO MỐC THỜI GIAN Ở ĐÂY:
+       *   `en.responseEnd`, `en.startTime`, `en.requestStart` của Resource Timing đều
+       *   **tương đối so với `performance.timeOrigin`** (mili-giây kể từ lúc tab mở),
+       *   còn `Date.now()` là epoch (≈1,79e12). Hiệu của hai đại lượng khác gốc luôn
+       *   ≈1,79e12 > 3000 ⇒ **MỌI entry bị bỏ** ⇒ bộ đo không bao giờ đếm được gì.
+       *   Đó đúng là hiện tượng trong log 19:49–19:54 (17 790 chat, 1 907 fetch):
+       *     `🔌 GIAO THỨC: chưa có mẫu · blocked TB/max 0/0ms · server TB 0ms`
+       *   Nay so bằng ĐỒNG HỒ CÙNG GỐC: `performance.now()` (cùng gốc với timeOrigin). */
+      const nowRel = (typeof performance.now === 'function') ? performance.now() : null;
       for (let i = list.length - 1; i >= 0 && i >= list.length - 80; i--) {
         const en = list[i];
         if (!en || en._bfSeen) continue;
         if (!/\/messages(\?|$)/.test(en.name || '')) continue;
-        if (now - (en.responseEnd || 0) > 3000) continue;
+        if (nowRel !== null && en.responseEnd > 0 && (nowRel - en.responseEnd) > 3000) continue;
+        if (nowRel === null && !en.responseEnd) continue;
         try { en._bfSeen = 1; } catch (e0) { /* ignore */ }
+        apiProtoCtl.seen = (apiProtoCtl.seen || 0) + 1;
         const proto = String(en.nextHopProtocol || '');
         if (proto === 'h2' || proto === 'h3') apiProtoCtl.h2++;
         else if (proto === 'http/1.1' || proto === 'http/1.0') apiProtoCtl.h11++;
@@ -10406,7 +10418,7 @@
         try {
           const C = apiProtoCtl;
           const nP = C.h2 + C.h11;
-          logLine('🔌 GIAO THỨC: ' + (nP ? ('h2 ' + C.h2 + ' · http/1.1 ' + C.h11) : 'chưa có mẫu')
+          logLine('🔌 GIAO THỨC: ' + (nP ? ('h2 ' + C.h2 + ' · http/1.1 ' + C.h11) : ('chưa có mẫu (entry ' + (C.seen || 0) + ')'))
             + (C.unknown ? (' · không rõ ' + C.unknown) : '')
             + ' · blocked TB/max ' + Math.round(C.blockedMsTotal / Math.max(1, C.blockedN)) + '/' + C.blockedMax + 'ms'
             + ' · server TB ' + Math.round(C.waitMsTotal / Math.max(1, C.waitN)) + 'ms'
@@ -10422,7 +10434,11 @@
           + ' · queue wait TB/max ' + Math.round(sendDiag.apiQueueWaitMsTotal / apiStartedSafe) + '/' + sendDiag.apiQueueWaitMsMax + 'ms'
           + ' · fetch TB/max ' + Math.round(sendDiag.apiFetchMsTotal / apiFetchSafe) + '/' + sendDiag.apiFetchMsMax + 'ms'
           + ' · fetch p50 ' + (() => { const a = (sendDiag.apiFetchSamples || []).slice().sort((x, y) => x - y);
-              return a.length ? a[Math.floor(a.length / 2)] : 0; })() + 'ms');
+              return a.length ? a[Math.floor(a.length / 2)] : 0; })() + 'ms'
+          /* [W124b] SỐ ĐO ĐỂ BIẾT BỘ ĐO CÓ CHẠY: `entry` = số entry `/messages` đã đọc được
+           * (kể cả loại không nhận diện được giao thức). `entry 0` nghĩa là bộ đo vẫn bị
+           * chặn ở đâu đó — KHÔNG được đọc dòng giao thức là "hết chặn". */
+          + ' · entry ' + ((apiProtoCtl && apiProtoCtl.seen) || 0));
         logLine('🧭 Chẩn đoán globalId: cache ' + gidStats.cacheHit
           + ' · HTTP ' + gidStats.httpHit
           + ' · WS ' + gidStats.wsHit

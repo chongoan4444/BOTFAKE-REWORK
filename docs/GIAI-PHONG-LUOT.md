@@ -419,3 +419,58 @@ Phân tích đầy đủ "nếu buộc phải đi HTTP/1.1 thì còn đạt tố
 **Nghiệm thu:** chạy 1 lô ≥ 100 tin, đọc `blocked max`. Trước: **16 876 ms**. Sau: phải **< 50 ms**
 (tương đương `send50.har` = 5 ms). Nếu `blocked` vẫn lớn mà `làn API 6 (kẹp 6)` ⇒ có nguồn thứ hai
 cùng mở kết nối tới `pancake.vn` (tab khác / Extension), phải đóng lại rồi đo lại.
+
+### 9.6 W200.124b — vì sao bản đo W124 ra **0 mẫu** (đã tìm ra, có mã + số)
+
+Log lô thật 17 790 chat (19:49–19:54, build W200.124) in ra:
+
+```
+🔌 GIAO THỨC: chưa có mẫu · blocked TB/max 0/0ms · server TB 0ms · làn API 96 · trần h1.1 6
+```
+
+`làn API 96` chứng minh `applyApiProtoCap()` **không hề kẹp** (đúng như thiết kế khi thiếu mẫu), tức
+bản vá **chưa từng có tác dụng**. Nguyên nhân nằm ở chính bộ đo, không phải ở mạng:
+
+```js
+// noteApiProtocol() — TRƯỚC khi sửa
+const now = Date.now();                            // epoch ≈ 1,79e12
+...
+if (now - (en.responseEnd || 0) > 3000) continue;  // responseEnd TƯƠNG ĐỐI từ lúc mở tab
+```
+
+`startTime / requestStart / responseStart / responseEnd` của Resource Timing là số mili-giây
+**tương đối so với `performance.timeOrigin`** (ĐÚNG spec), còn `Date.now()` là epoch. Hiệu hai đại
+lượng khác gốc luôn ≈ 1,79e12 > 3000 ⇒ **mọi entry bị `continue` bỏ**, hàm chưa từng chạy tới phần đếm.
+Đo lại bằng `node`:
+
+```
+Date.now()        = 1796129951791
+entry.responseEnd = 12345.6
+now - responseEnd = 1796129939445  ⇒ > 3000 ⇒ BỊ BỎ
+```
+
+Vì sao test **xanh mà vẫn sai**: test cũ cho entry giả `responseEnd = Date.now()` — tức giả lập trái spec,
+nên nó không bao giờ chạm tới lỗi. Đây là lần thứ hai cùng một kiểu sai: test dựng theo giả định của người
+viết chứ không theo dữ liệu thật.
+
+**Ba thay đổi (chỉ đo, không đụng đường gửi):**
+
+1. So mốc bằng đồng hồ **cùng gốc**: `performance.now()` (fallback: `Date.now()` nếu trình duyệt thiếu).
+2. Thêm `apiProtoCtl.seen` — số entry `/messages` **đã đọc được**. In vào dòng `🌐 API NỀN`:
+   `· entry <n>`. `entry 0` = bộ đo vẫn bị chặn ⇒ **không được** đọc là "hết chặn".
+   Dòng giao thức cũng đổi thành `chưa có mẫu (entry N)`.
+3. Test: giả lập đúng spec (`performance.now()` + `instant` tương đối), thêm 3 kịch bản hồi quy
+   `[W124b]`. Đột biến ngược (trả lại `Date.now()`) làm **10/414 test ĐỎ** — chứng minh test bắt được lỗi.
+
+Đã loại trừ nghi vấn khác bằng mã: userscript chạy **`world: MAIN`** (manifest `content_scripts`), cùng
+world với `fetch` của trang ⇒ `performance.getEntriesByType('resource')` **thấy** request. Không có Worker
+nào thực hiện lệnh gửi (404 không có trong mã đường gửi). Cũng không phải cửa sổ 3 s quá hẹp: request
+`fetch TB 11 444 ms` vẫn kết thúc **trước** lúc `noteApiProtocol()` được gọi ngay sau `await` của nó.
+
+**Nghiệm thu lô sau (bắt buộc đủ 2 điều kiện mới được kết luận):**
+
+| dòng log | nghĩa |
+|---|---|
+| `· entry 0` | bộ đo **vẫn hỏng** ⇒ bản vá chưa nghiệm thu được, đừng tin `trần h1.1 6` |
+| `entry ≥ 8` + `http/1.1` trội + `làn API 6 (kẹp 6)` | bản vá **chạy đúng**; đọc `blocked max`, phải < 50 ms |
+| `entry ≥ 8` + `h2` trội + `làn API 96` | edge trả h2 ⇒ **không kẹp** (đúng, giữ tốc độ) |
