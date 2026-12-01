@@ -1832,10 +1832,38 @@ check('reset đầu lượt phải xoá CẢ HAI chỉ mục của danh sách g�
     /noteApiProtocol\(\);/.test(stripComments(SRC)), true);
   check('[W124] có dòng log nghiệm thu 🔌 GIAO THỨC', /🔌 GIAO THỨC: /.test(SRC), true);
 
-  // ── Chạy THẬT applyApiProtoCap với 3 trạng thái ──────────────────────────
+  // ── Chạy THẬT makeLane + applyApiProtoCap (KHÔNG dùng làn giả) ───────────
+  // Lần đầu tôi test bằng làn giả tự viết setLimit ⇒ pass oan trong khi makeLane
+  // THẬT không hề có setLimit. Từ đây mọi test điều tiết phải chạy makeLane thật.
+  const laneSrc = extractFn('makeLane');
+  function realLane(parallel) {
+    const state = { stopRequested: false };
+    return new Function('state', laneSrc + '\nreturn makeLane;')(state)(parallel);
+  }
+  check('[W124] makeLane THẬT có setLimit', typeof realLane(96).setLimit, 'function');
+  check('[W124] makeLane THẬT có getLimit', typeof realLane(96).getLimit, 'function');
+  check('[W124] mặc định trần làn = tham số (hành vi cũ giữ nguyên)', realLane(96).getLimit(), 96);
+  check('[W124] setLimit không vượt được trần khai báo', realLane(96).setLimit(999), 96);
+  check('[W124] setLimit không xuống dưới 1', realLane(96).setLimit(0), 1);
+
+  // Hạ trần ⇒ số task CÙNG BAY thật sự bị chặn (đo bằng đếm active thật)
+  async function maxConcurrent(lane, n) {
+    let active = 0, peak = 0;
+    const t = [];
+    for (let i = 0; i < n; i++) {
+      t.push(lane(async () => {
+        active++; peak = Math.max(peak, active);
+        await new Promise((r) => setTimeout(r, 5));
+        active--;
+      }));
+    }
+    await Promise.all(t);
+    return peak;
+  }
+
   const capSrc = extractFn('applyApiProtoCap');
   const mk = (h2, h11) => {
-    const lane = { limit: 96, setLimit(n) { this.limit = n; return n; }, getLimit() { return this.limit; } };
+    const lane = realLane(96);
     const ctl = { h2, h11, unknown: 0, blockedMsTotal: 0, blockedN: 0, blockedMax: 0,
                   waitMsTotal: 0, waitN: 0, cappedAt: 0, lastChangeAt: 0 };
     const logs = [];
@@ -1844,18 +1872,22 @@ check('reset đầu lượt phải xoá CẢ HAI chỉ mục của danh sách g�
     return { lane, ctl, logs, fn };
   };
 
-  // (a) đa số http/1.1 ⇒ kẹp 6
+  // (a) đa số http/1.1 ⇒ kẹp 6 (kiểm bằng làn THẬT)
   {
     const t = mk(0, 143); t.fn();
     check('[W124] HTTP/1.1 đa số ⇒ làn kẹp về 6', t.lane.getLimit(), 6);
     check('[W124] HTTP/1.1 ⇒ cappedAt = 6', t.ctl.cappedAt, 6);
     check('[W124] HTTP/1.1 ⇒ log ⛔ có số mẫu 143/143', /⛔.*143\/143/.test(t.logs[0] || ''), true);
+    const peak = await maxConcurrent(t.lane, 40);
+    check('[W124] kẹp 6 ⇒ đo THẬT: tối đa 6 task cùng bay (không phải 40)', peak, 6);
   }
   // (b) đa số h2 ⇒ giữ 96, KHÔNG bóp oan
   {
     const t = mk(24, 0); t.fn();
     check('[W124] HTTP/2 đa số ⇒ làn GIỮ 96 (không bóp oan)', t.lane.getLimit(), 96);
     check('[W124] HTTP/2 ⇒ log ✅', /✅/.test(t.logs[0] || ''), true);
+    const peak = await maxConcurrent(t.lane, 40);
+    check('[W124] h2 ⇒ đo THẬT: vẫn mở 40 task cùng bay', peak, 40);
   }
   // (c) chưa đủ mẫu ⇒ KHÔNG kết luận
   {
@@ -1873,10 +1905,68 @@ check('reset đầu lượt phải xoá CẢ HAI chỉ mục của danh sách g�
     t.fn(); t.fn(); t.fn();
     check('[W124] kẹp chỉ xảy ra MỘT lần (không setLimit mỗi lần đo)', calls, 1);
   }
-  // (e) h2 nhiều hơn h1.1 (edge đổi giữa phiên) ⇒ mở lại 96
+  // (e) edge đổi sang h2 giữa phiên ⇒ mở lại 96
   {
     const t = mk(30, 10); t.fn();
     check('[W124] h2 nhiều hơn ⇒ KHÔNG kẹp', t.lane.getLimit(), 96);
+    t.ctl.h2 = 0; t.ctl.h11 = 200; t.fn();
+    check('[W124] h1.1 lại trội ⇒ kẹp về 6', t.lane.getLimit(), 6);
+  }
+
+  // ── noteApiProtocol: chạy với Resource Timing GIẢ, đối chiếu số học ─────
+  {
+    const noteSrc = extractFn('noteApiProtocol');
+    const mkNote = (entries) => {
+      const ctl = { h2: 0, h11: 0, unknown: 0, blockedMsTotal: 0, blockedN: 0, blockedMax: 0,
+                    waitMsTotal: 0, waitN: 0, cappedAt: 0, lastChangeAt: 0 };
+      let called = 0;
+      const perf = { getEntriesByType: () => entries };
+      const fn = new Function('performance', 'apiProtoCtl', 'applyApiProtoCap', 'Date',
+        noteSrc + '\nreturn noteApiProtocol;')(perf, ctl, () => { called++; }, Date);
+      return { fn, ctl, get called() { return called; } };
+    };
+    const now = Date.now();
+    const ent = (proto, blocked, wait, name) => ({
+      name: name || 'https://pancake.vn/api/v1/pages/1/conversations/2/messages?x=1',
+      nextHopProtocol: proto, startTime: 1000, requestStart: 1000 + blocked,
+      responseStart: 1000 + blocked + wait, responseEnd: now - 100,
+    });
+
+    // (1) đếm đúng h2 / h1.1, blocked/wait đúng công thức HAR
+    const t1 = mkNote([ent('h2', 2, 900), ent('h2', 4, 800), ent('http/1.1', 16875, 1013)]);
+    t1.fn();
+    check('[W124] noteApiProtocol đếm h2 = 2', t1.ctl.h2, 2);
+    check('[W124] noteApiProtocol đếm h1.1 = 1', t1.ctl.h11, 1);
+    check('[W124] blocked tổng = 2+4+16875', t1.ctl.blockedMsTotal, 16881);
+    check('[W124] blocked max = 16875 (đúng send400.har)', t1.ctl.blockedMax, 16875);
+    check('[W124] wait tổng = 900+800+1013', t1.ctl.waitMsTotal, 2713);
+    check('[W124] có gọi applyApiProtoCap sau khi đo', t1.called, 1);
+    // (2) chạy LẠI ⇒ KHÔNG đếm trùng (cờ _bfSeen)
+    t1.fn();
+    check('[W124] chạy lại KHÔNG đếm trùng (h2 vẫn 2)', t1.ctl.h2, 2);
+    check('[W124] chạy lại KHÔNG đếm trùng (blocked vẫn 16881)', t1.ctl.blockedMsTotal, 16881);
+    // (3) bỏ qua request KHÔNG phải gửi tin (fill_admin_name, load_shop_page_customers)
+    const t3 = mkNote([
+      ent('http/1.1', 5, 300, 'https://pancake.vn/api/v1/pages/1/conversations/2/messages/fill_admin_name'),
+      ent('http/1.1', 5, 300, 'https://pancake.vn/api/v1/pages/1/messages/load_shop_page_customers'),
+      ent('http/1.1', 5, 300, 'https://pancake.vn/api/v1/pages/1/conversations/2/messages?abc'),
+    ]);
+    t3.fn();
+    check('[W124] bộ lọc chỉ nhận /messages(\?|$) — 1 mẫu, không phải 3', t3.ctl.h11, 1);
+    // (4) entry già (>3 s) bị bỏ ⇒ không đo số cũ
+    const old = ent('http/1.1', 16000, 1000); old.responseEnd = now - 60000;
+    const t4 = mkNote([old]);
+    t4.fn();
+    check('[W124] entry cũ hơn 3 s bị bỏ qua', t4.ctl.h11, 0);
+    // (5) không có performance ⇒ không văng
+    {
+      const ctl = { h2: 0, h11: 0, unknown: 0, blockedMsTotal: 0, blockedN: 0, blockedMax: 0,
+                    waitMsTotal: 0, waitN: 0, cappedAt: 0, lastChangeAt: 0 };
+      const fn = new Function('performance', 'apiProtoCtl', 'applyApiProtoCap',
+        extractFn('noteApiProtocol') + '\nreturn noteApiProtocol;')(undefined, ctl, () => {});
+      let threw = false; try { fn(); } catch (e) { threw = true; }
+      check('[W124] không có performance ⇒ im lặng, không văng', threw, false);
+    }
   }
 
   // ── Không đụng đường gửi ─────────────────────────────────────────────────

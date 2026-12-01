@@ -7026,9 +7026,9 @@
               resolve(r);
             });
         };
-        if (active < parallel && !waiters.length && !pWaiters.length) start();
+        if (active < limit && !waiters.length && !pWaiters.length) start();
         else if (isPriority) {
-          if (active < parallel) start();
+          if (active < limit) start();
           else pWaiters.push(start);
         } else {
           waiters.push(start);
@@ -7036,7 +7036,22 @@
       });
     };
     enqueue.priority = (fn) => enqueue(fn, { priority: true });
-    enqueue.busy = () => active >= parallel || waiters.length > 0 || pWaiters.length > 0;
+    /* [W124] TRẦN ĐỘNG — mặc định `parallel` nên hành vi cũ giữ nguyên 100 %.
+     * Chỉ hạ khi biết chắc edge trả HTTP/1.1 (xem applyApiProtoCap): lúc đó mở 96 làn
+     * không nhanh hơn 6 làn mà chỉ đẩy `blocked` lên ~16 875 ms (đo ở send400.har).
+     * `limit` đọc tại thời điểm enqueue ⇒ hạ trần có hiệu lực ngay với lô kế tiếp;
+     * KHÔNG cắt task đang bay, không ai bị kẹt. */
+    let limit = parallel;
+    enqueue.getLimit = () => limit;
+    enqueue.setLimit = (next) => {
+      // KHÔNG dùng `Number(next) || parallel`: setLimit(0) sẽ bị nuốt thành 96 (đã mắc).
+      const n = Number(next);
+      const v = Math.max(1, Math.min(parallel, Number.isFinite(n) ? n : parallel));
+      limit = v;
+      laneNotify();
+      return limit;
+    };
+    enqueue.busy = () => active >= limit || waiters.length > 0 || pWaiters.length > 0;
     enqueue.activeCount = () => active;
     enqueue.waitingCount = () => waiters.length + pWaiters.length;
     enqueue.onChange = (fn) => {

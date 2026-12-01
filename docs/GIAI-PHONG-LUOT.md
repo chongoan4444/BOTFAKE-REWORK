@@ -326,3 +326,67 @@ Dòng `📷 bind fbId` nay có thêm đuôi:
 - `429×K > 0` **và** `L < 192` ⇒ cơ chế đã hoạt động. Nếu `K > 0` mà `L = 192` ⇒ làn không co được (lỗi).
 - So với bản W132 cùng cỡ lô: **`TB bind` phải tụt từ 2 915 ms**, **`tường PRE-BIND` tụt từ 53 079 ms**,
   **`🧷 PRE-BIND ẢNH: N` phải bằng đúng số chat có ảnh** (hết gấp đôi), **`dò gid lượt 2` TB tụt từ 14 136 ms**.
+
+---
+
+## 9. W200.124 — vì sao gửi chậm: **edge trả HTTP/1.1**, không phải Pancake chậm
+
+### 9.1 Số đo (5 HAR + console log ngày 2026-12-01, đo bằng DevTools, không suy đoán)
+
+| file | ngày | n gửi | kết nối TCP | `blocked` p50 | `wait` p50 | cùng bay max | giao thức | IP |
+|---|---|---|---|---|---|---|---|---|
+| tinnhanthread | 10-28 | 24 | **1** | **2 ms** | — | 19 | h2 | 203.171.22.30 |
+| send50 | 12-01 11:21 | 4 | 4 | 5 ms | 448 ms | 4 | h1.1 | 113.20.119.41 |
+| send100 | 12-01 | 5 | 5 | 3 ms | 374 ms | 5 | h1.1 | — |
+| send | 11-24 | 51 | 9 | **16 675 ms** | 944 ms | 51 | h1.1 | 113.20.119.x |
+| send400 | 12-01 10:40 | 143 | **6** | **16 875 ms** | 1 071 ms | **96** | h1.1 | 203.205.11.134 |
+
+Dấu hiệu phân biệt (HAR của Chrome **không ghi** `httpVersion`): header `Connection` /
+`Transfer-Encoding` **bị cấm trong HTTP/2** ⇒ có mặt = HTTP/1.1, vắng cả hai = HTTP/2.
+`203.205.11.134` xuất hiện ở **cả hai** (10-17 h2, 12-01 h1.1) ⇒ **cùng server, khác giao thức**.
+
+### 9.2 Cơ chế
+
+`blocked` = thời gian request **xếp hàng trong Chrome**, chưa hề gửi đi.
+`wait` = thời gian **server** thật xử lý.
+
+```
+blocked ≈ (số làn ÷ 6) × wait        # 6 = trần kết nối/cùng host của Chrome với HTTP/1.1
+send400 : 96 ÷ 6 = 16 lượt × 1 071 ms ≈ 17 136 ms   |  đo được 16 875 ms
+send    : 51 ÷ 6 = 8,5     × 944 ms   ≈ 8 024 ms   |  đo được 16 675 ms (9 kết nối, kèm 429 + thử lại)
+```
+
+⇒ **Pancake không chậm** (server ~1 000 ms). Chậm là do script mở **96 làn** trong khi
+Chrome chỉ có **6 ống**. Tăng làn trên 6 với HTTP/1.1: **không nhanh hơn**, chỉ tăng `blocked`.
+
+Đổi DNS `8.8.8.8` **không cứu được** (đã thử): chọn giao thức là của edge/CDN, không phải DNS.
+
+### 9.3 Bản vá (điều tiết, không thêm đường gửi)
+
+| thành phần | việc |
+|---|---|
+| `HTTP1_MAX_CONNECTIONS = 6` | hằng trần kết nối HTTP/1.1 |
+| `apiProtoCtl` | đếm mẫu h2 / h1.1, `blocked` TB/max, `wait` TB |
+| `noteApiProtocol()` | đọc `nextHopProtocol` + `startTime/requestStart/responseStart` từ **Resource Timing** — đúng ba trường HAR thiếu |
+| `applyApiProtoCap()` | ≥ 8 mẫu: h1.1 trội ⇒ `apiSendLane.setLimit(6)`; h2 trội ⇒ mở về 96 |
+| `makeLane().setLimit/getLimit` | trần động, mặc định = `parallel` ⇒ hành vi cũ giữ nguyên 100 % |
+| dòng `🔌 GIAO THỨC` | in giao thức, `blocked` TB/max, `server` TB, làn hiện tại |
+
+Chỉ đổi **số làn**, không đổi thứ tự kênh, không đổi phán quyết ✅/❌/⚠ của bất kỳ chat nào.
+
+### 9.4 Cách đọc dòng log nghiệm thu
+
+```
+🔌 GIAO THỨC: h2 0 · http/1.1 143 · blocked TB/max 3 210/16 875ms · server TB 1 013ms · làn API 6 (kẹp 6) · trần h1.1 6
+```
+
+| thấy gì | nghĩa |
+|---|---|
+| `http/1.1` trội + `làn API 6 (kẹp 6)` | bản vá **đã bắt đúng**; `blocked max` phải tụt mạnh so với 16 875 ms |
+| `h2` trội + `làn API 96` | edge đã trả h2 ⇒ **không kẹp**, giữ tốc độ tối đa (đúng) |
+| `chưa có mẫu` / `kẹp 0` | chưa đủ 8 request ⇒ chưa kết luận, vẫn 96 làn (không bóp oan) |
+| `server TB` lớn (≫ 1 000 ms) | lúc đó mới là **Pancake chậm thật** — khác hẳn `blocked` lớn |
+
+**Nghiệm thu:** chạy 1 lô ≥ 100 tin, đọc `blocked max`. Trước: **16 875 ms**. Sau: phải **< 50 ms**
+(tương đương `send50.har` = 5 ms). Nếu `blocked` vẫn lớn mà `làn API 6 (kẹp 6)` ⇒ có nguồn thứ hai
+cùng mở kết nối tới `pancake.vn` (tab khác / Extension), phải đóng lại rồi đo lại.
