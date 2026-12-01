@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BOTFAKE LITE (Wave 200 · Tab + Clipboard)
 // @namespace    salescript
-// @version      1.93.15-w200.126
+// @version      1.93.16-w200.127
 // @description  BOTFAKE — nền v1.91.72 Tab + Clipboard, điều phối Wave 200 cục bộ trong tab Pancake (4 làn chính + 2 làn bù song song).
 // @author       SALESCRIPT
 // @match        https://pancake.vn/*
@@ -62,7 +62,7 @@
   /* ============================ HẰNG SỐ ============================ */
 
   const PANEL_ID = 'ssb-root';          // ssb = SaleScript Bulk — không đụng pk-*/adj-*/pancake-* của script khác
-  const APP_VERSION = '1.93.15-W200.126'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
+  const APP_VERSION = '1.93.16-W200.127'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
   const STYLE_ID = 'ssb-style';
 
   const MAX_NAME_LIST = 12;             // số tên hiển thị khi xác nhận
@@ -7195,6 +7195,12 @@
   const SIDE_EFFECT_PARALLEL = 8; // số request nền (fill_admin_name / update_global_id) chạy song song
   function makeLane(parallel) {
     let active = 0;
+    /* [v1.93.16] `parallel` chỉ là giá trị KHỞI ĐIỂM — trần phải ĐỔI ĐƯỢC tại chỗ.
+     * Lý do (docs/CHAM-DI-2026-12-01.md §15): con số 96 chỉ đúng khi origin đi HTTP/2
+     * (nhiều lệnh ghép trên 1 kết nối). Khi origin là HTTP/1.1, Chrome chỉ mở 6 kết nối/
+     * origin ⇒ 96 lệnh "song song" thực chất = 6 đang chạy + 90 nằm chờ trong Chrome
+     * (`blocked` 16 876 ms đo được ở send400.har). Xem wireApplyCaps() bên dưới. */
+    let laneParallel = Math.max(1, Math.round(parallel) || 1);
     let normalSincePriority = 0;
     const waiters = [];
     const pWaiters = [];
@@ -7241,9 +7247,9 @@
               resolve(r);
             });
         };
-        if (active < parallel && !waiters.length && !pWaiters.length) start();
+        if (active < laneParallel && !waiters.length && !pWaiters.length) start();
         else if (isPriority) {
-          if (active < parallel) start();
+          if (active < laneParallel) start();
           else pWaiters.push(start);
         } else {
           waiters.push(start);
@@ -7251,9 +7257,21 @@
       });
     };
     enqueue.priority = (fn) => enqueue(fn, { priority: true });
-    enqueue.busy = () => active >= parallel || waiters.length > 0 || pWaiters.length > 0;
+    enqueue.busy = () => active >= laneParallel || waiters.length > 0 || pWaiters.length > 0;
     enqueue.activeCount = () => active;
     enqueue.waitingCount = () => waiters.length + pWaiters.length;
+    enqueue.getLimit = () => laneParallel;
+    enqueue.setLimit = (next) => {
+      laneParallel = Math.max(1, Math.round(next) || 1);
+      /* Nới trần ⇒ mở ghế ngay cho hàng đợi; SIẾT trần ⇒ không cắt việc đang chạy
+       * (để chúng xong tự nhiên), chỉ không nhận thêm. */
+      while (active < laneParallel && (pWaiters.length || waiters.length)) {
+        const w = pWaiters.length ? pWaiters.shift() : waiters.shift();
+        if (!w) break;
+        w();
+      }
+      return laneParallel;
+    };
     enqueue.onChange = (fn) => {
       if (typeof fn !== 'function') return () => {};
       changeSubs.add(fn);
@@ -7940,6 +7958,180 @@
     return pageSocketLanes[pid];
   }
   const sideEffectLane = makeLane(SIDE_EFFECT_PARALLEL);
+
+  /* ═══ [v1.93.16] 🌐 TRẦN KẾT NỐI THẬT CỦA ORIGIN — HTTP/1.1 thì 96 luồng là ẢO ═══════════════
+   * Số đo (docs/CHAM-DI-2026-12-01.md §15, 6 HAR):
+   *   • Thời gian MỖI lệnh gửi gần như không đổi giữa hai thời kỳ: `wait` p50 = 908 ms (HTTP/2,
+   *     10-28) và 1 071 ms (HTTP/1.1, 12-01). Máy chủ Pancake KHÔNG chậm đi.
+   *   • Cái đổi là SỐ LỆNH ĐƯỢC BAY CÙNG LÚC: HTTP/2 ghép kênh trên 1 kết nối ⇒ đỉnh 19 lệnh
+   *     ⇒ 19/0,908 s = 20,9 tin/s. HTTP/1.1 cần 1 kết nối/lệnh, Chrome chặn 6 ⇒ 6/1,071 s =
+   *     5,6 tin/s (đo được 5,47).
+   * Hệ quả với script: lane khai 96 luồng KHÔNG làm nhanh hơn khi origin là HTTP/1.1 — 90 lệnh
+   * chỉ nằm chờ trong Chrome (`blocked` 16,9 s), và vì kết quả HTTP về sau ~18 s nên chính script
+   * dễ coi là "không phản hồi" ⇒ sinh thêm lệnh bù, tốn thêm kết nối. Vì vậy: ĐỌC giao thức thật
+   * của origin rồi siết trần các lane HTTP cho khớp số kết nối Chrome thật sự mở.
+   * Nguyên tắc: KHÔNG đoán. Không đọc được giao thức ⇒ không đổi gì, chỉ ghi log "không rõ".
+   */
+  const WIRE_H1_CONN = 6;          // Chrome: 6 kết nối HTTP/1.1 cho mỗi origin
+  const WIRE = { proto: '', h1: false, at: 0, probeAt: 0, applied: '', notes: 0, busy: false };
+
+  /** Chọn giao thức của origin từ danh sách Resource Timing. HÀM THUẦN (test được).
+   *  `nextHopProtocol` rỗng = khác miền thiếu Timing-Allow-Origin (không phải lỗi) ⇒ bỏ qua. */
+  function wirePickProto(rows, host) {
+    if (!rows || !rows.length) return '';
+    let best = '';
+    for (let i = rows.length - 1; i >= 0; i--) {
+      const e = rows[i];
+      const p = e && e.nextHopProtocol;
+      if (!p) continue;
+      let h = '';
+      try { h = new URL(e.name).host; } catch (x) { continue; }
+      if (host && h !== host) continue;
+      if (e.name.indexOf('/api/') > -1) return p;   // lệnh API là đại diện đúng nhất
+      if (!best) best = p;
+    }
+    return best;
+  }
+
+  /** Trần lane HTTP theo giao thức thật. HÀM THUẦN (test được).
+   *  HTTP/1.1 ⇒ 6 kết nối được chia: gửi 6 · đọc lịch sử 3 · tải ảnh 3 · việc phụ 2
+   *  (dùng CHUNG 6 kết nối, không cộng dồn ⇒ chia theo mức ưu tiên, không phải tổng). */
+  function wireCapPlan(proto, base) {
+    const b = base || {};
+    const h1 = /^http\/1/i.test(String(proto || ''));
+    const known = !!proto;
+    return {
+      h1: h1,
+      known: known,
+      proto: String(proto || ''),
+      api: h1 ? Math.min(b.api || WIRE_H1_CONN, WIRE_H1_CONN) : (b.api || 96),
+      ctx: h1 ? 3 : (b.ctx || 48),
+      photo: h1 ? 3 : (b.photo || 96),
+      side: h1 ? 2 : (b.side || 8),
+      probe: h1 ? 2 : (b.probe || 96),
+    };
+  }
+
+  function wireReadProto() {
+    try {
+      return wirePickProto(performance.getEntriesByType('resource'), location.host);
+    } catch (e) { return ''; }
+  }
+
+  /** Đọc giao thức thật của origin. Chưa có entry nào ⇒ tự tạo ĐÚNG MỘT lệnh nhỏ (favicon,
+      404 vẫn tính là một lệnh HTTP) rồi chờ Chrome ghi lại. */
+  async function wireProbe(force) {
+    try {
+      if (WIRE.busy) return WIRE.proto;            // chống 2 lần dò chạy chồng nhau
+      if (!force && WIRE.proto && Date.now() - WIRE.probeAt < 180000) return WIRE.proto;
+      WIRE.busy = true;
+      WIRE.probeAt = Date.now();
+      let proto = wireReadProto();
+      /* Chờ entry THẬT của trang trước (Chrome ghi nextHopProtocol khi tài nguyên xong): không tạo
+       * thêm request nào nếu trang đã tự tải gì đó từ cùng host. */
+      for (let i = 0; i < 24 && !proto; i++) {
+        await new Promise((r) => setTimeout(r, 125));
+        proto = wireReadProto();
+      }
+      if (!proto) {
+        /* Trang chưa tải gì từ origin (SPA đã xong từ trước) ⇒ tự tạo ĐÚNG MỘT lệnh nhỏ.
+         * 404 cũng là một lệnh HTTP ⇒ vẫn đọc được nextHopProtocol. */
+        try {
+          await fetch(location.origin + '/favicon.ico?_wire=' + Date.now(),
+            { cache: 'no-store', credentials: 'same-origin' });
+        } catch (e) { /* 404/abort: bỏ qua lỗi, chỉ cần entry */ }
+        for (let i = 0; i < 16 && !proto; i++) {
+          await new Promise((r) => setTimeout(r, 125));
+          proto = wireReadProto();
+        }
+      }
+      if (!proto) {
+        WIRE.fails = (WIRE.fails || 0) + 1;
+        if (!WIRE.notes) { WIRE.notes = 1; logLine('🌐 Không đọc được giao thức của ' + location.host
+          + ' — giữ nguyên mọi làn (không đoán).'); }
+        return '';
+      }
+      WIRE.fails = 0;
+      const before = WIRE.proto;
+      WIRE.proto = proto;
+      WIRE.h1 = /^http\/1/i.test(proto);
+      WIRE.at = Date.now();
+      if (before !== proto) logLine('🌐 ' + location.host + ' đi ' + proto
+        + (WIRE.h1 ? ' ⇒ Chrome chỉ mở ' + WIRE_H1_CONN + ' kết nối/lúc' : ' ⇒ ghép kênh, không dính trần ' + WIRE_H1_CONN + ' kết nối'));
+      wireApplyCaps();
+      return proto;
+    } catch (e) { return ''; }
+    finally { WIRE.busy = false; }
+  }
+
+  /** Siết trần các lane HTTP cho khớp số kết nối Chrome THẬT SỰ mở. Gọi lại được nhiều lần
+   *  (idempotent) — cần thiết vì ctxFetchLane là lane AIMD, nó tự nới lên lại. */
+  function wireApplyCaps() {
+    try {
+      if (!WIRE.proto) return '';
+      const plan = wireCapPlan(WIRE.proto, {
+        api: API_SEND_PARALLEL, ctx: CTX_FETCH_MAX, photo: PHOTO_UPLOAD_PARALLEL, side: SIDE_EFFECT_PARALLEL,
+      });
+      if (!plan.h1) return '';    // HTTP/2/3: giữ nguyên toàn bộ trần như cũ
+      const targets = [
+        ['gửi API (POST /messages)', apiSendLane, plan.api],
+        ['đọc lịch sử (GET /messages)', ctxFetchLane, plan.ctx],
+        ['tải ảnh (POST /contents/facebook)', photoUploadLane, plan.photo],
+        ['việc phụ (fill_admin_name/update_global_id)', sideEffectLane, plan.side],
+      ];
+      const changed = [];
+      for (let i = 0; i < targets.length; i++) {
+        const nm = targets[i][0], lane = targets[i][1], cap = targets[i][2];
+        if (!lane || typeof lane.setLimit !== 'function' || typeof lane.getLimit !== 'function') continue;
+        const cur = lane.getLimit();
+        if (cur > cap) { lane.setLimit(cap); changed.push(nm + ' ' + cur + '→' + cap); }
+      }
+      /* buProbeLane khai BÁO SAU chỗ này ⇒ chỉ chạm khi đã tồn tại (TDZ ném lỗi, đã bọc). */
+      try {
+        if (typeof buProbeLane !== 'undefined' && buProbeLane && typeof buProbeLane.getLimit === 'function'
+            && buProbeLane.getLimit() > plan.probe) {
+          buProbeLane.setLimit(plan.probe);
+          changed.push('dò lại (buProbeLane) →' + plan.probe);
+        }
+      } catch (e2) { /* chưa khai báo — lần gọi sau */ }
+      if (changed.length) {
+        WIRE.applied = changed.join(' · ');
+        logLine('🌐 HTTP/1.1 ⇒ chỉ ' + WIRE_H1_CONN + ' kết nối: siết ' + WIRE.applied
+          + '. Mỗi tin ~1,0 s ⇒ trần THẬT ~' + (WIRE_H1_CONN / 1.1).toFixed(1)
+          + ' tin/s (96 luồng cũ chỉ tạo hàng đợi, không thêm thông lượng).');
+      }
+      return WIRE.applied;
+    } catch (e) { return ''; }
+  }
+
+  /* Chẩn đoán nhanh trong Console: __ssbWire() */
+  try {
+    window.__ssbWire = function () {
+      return {
+        host: location.host, proto: WIRE.proto || '(chưa đọc được)', h1: WIRE.h1,
+        applied: WIRE.applied || '(chưa siết)',
+        lanes: {
+          api: apiSendLane.getLimit(), ctx: ctxFetchLane.getLimit(),
+          photo: photoUploadLane.getLimit(), side: sideEffectLane.getLimit(),
+        },
+      };
+    };
+  } catch (e) { /* ignore */ }
+
+  /* Khởi động: đọc giao thức ngay (1 lệnh favicon rất nhỏ) + giữ trần đúng về sau.
+   * - 2 s/lần: vì ctxFetchLane là lane AIMD, nó tự nới lên lại sau mỗi lần phản hồi nhanh.
+   * - 180 s/lần: đọc lại giao thức (mạng/edge có thể đổi). */
+  try { setTimeout(function () { wireProbe(); }, 300); } catch (e) { /* ignore */ }
+  try {
+    setInterval(function () { try { if (WIRE.h1) wireApplyCaps(); } catch (e) { /* ignore */ } }, 2000);
+  } catch (e) { /* ignore */ }
+  try {
+    /* Đọc lại giao thức mỗi 180 s — nhưng thôi sau 3 lần không đọc được (đỡ 1 request vô ích/lần). */
+    setInterval(function () {
+      try { if (WIRE.proto || (WIRE.fails || 0) < 3) wireProbe(true); } catch (e) { /* ignore */ }
+    }, 180000);
+  } catch (e) { /* ignore */ }
+
   function busEnqueue(fn) {
     return extPrepLane(fn);
   }

@@ -2225,6 +2225,75 @@ check('J4 chẩn đoán globalId in số ca dùng "đuôi chờ ngắn" và số
     /sockAckForeign/.test(STRIPPED) && /Bỏ qua ' \+ sendDiag\.sockAckForeign/.test(STRIPPED), true);
 }
 
+/* P5) [v1.93.16] TRẦN KẾT NỐI THẬT CỦA ORIGIN — HTTP/1.1 thì 96 luồng là ẢO.
+ *     Số đo: docs/CHAM-DI-2026-12-01.md §15. `wait` mỗi tin không đổi (908 → 1 071 ms), cái đổi
+ *     là số lệnh bay cùng lúc (19 → 6). Test cả 2 hàm THUẦN trích từ userscript. */
+{
+  const wireCode = [
+    'const WIRE_H1_CONN = 6;',
+    extractFn('wirePickProto'),
+    extractFn('wireCapPlan'),
+    'return { wirePickProto, wireCapPlan };',
+  ].join('\n\n');
+  const { wirePickProto, wireCapPlan } = new Function(wireCode)();
+  const BASE = { api: 96, ctx: 96, photo: 96, side: 8, probe: 96 };
+
+  const h1 = wireCapPlan('http/1.1', BASE);
+  check('P5 HTTP/1.1 ⇒ làn gửi API bị siết 96 → 6 (khớp 6 kết nối Chrome thật)', h1.api, 6);
+  check('P5 HTTP/1.1 ⇒ đọc lịch sử 96 → 3', h1.ctx, 3);
+  check('P5 HTTP/1.1 ⇒ tải ảnh 96 → 3', h1.photo, 3);
+  check('P5 HTTP/1.1 ⇒ việc phụ 8 → 2', h1.side, 2);
+  check('P5 HTTP/1.1 ⇒ cờ h1 = true', h1.h1, true);
+
+  const h2 = wireCapPlan('h2', BASE);
+  check('P5 HTTP/2 ⇒ KHÔNG siết làn gửi API (giữ 96)', h2.api, 96);
+  check('P5 HTTP/2 ⇒ KHÔNG siết làn đọc lịch sử', h2.ctx, 96);
+  check('P5 HTTP/2 ⇒ KHÔNG siết làn tải ảnh', h2.photo, 96);
+  check('P5 HTTP/2 ⇒ KHÔNG siết việc phụ', h2.side, 8);
+  check('P5 HTTP/2 ⇒ cờ h1 = false', h2.h1, false);
+
+  const h3 = wireCapPlan('h3', BASE);
+  check('P5 HTTP/3 cũng KHÔNG siết (ghép kênh, không dính trần 6 kết nối)', h3.api, 96);
+
+  const unknown = wireCapPlan('', BASE);
+  check('P5 KHÔNG đọc được giao thức ⇒ không đổi gì (không đoán)', unknown.api, 96);
+  check('P5 KHÔNG đọc được giao thức ⇒ known = false', unknown.known, false);
+
+  /* wirePickProto: chỉ tin entry CÙNG host và CÓ nextHopProtocol. */
+  const rows = [
+    { name: 'https://cdn.jsdelivr.net/npm/vue@2/package.json', nextHopProtocol: 'h2' },
+    { name: 'https://pancake.vn/static/app.js', nextHopProtocol: 'http/2.0' },
+    { name: 'https://pancake.vn/api/v1/me', nextHopProtocol: 'http/1.1' },
+    { name: 'https://content.pancake.vn/x.png', nextHopProtocol: '' },
+  ];
+  check('P5 ưu tiên entry /api/ cùng host (1.1) hơn entry tĩnh (2.0)',
+    wirePickProto(rows, 'pancake.vn'), 'http/1.1');
+  check('P5 bỏ entry khác host',
+    wirePickProto([{ name: 'https://content.pancake.vn/a.png', nextHopProtocol: 'h2' }], 'pancake.vn'), '');
+  check('P5 bỏ entry nextHopProtocol RỖNG (khác miền thiếu Timing-Allow-Origin)',
+    wirePickProto([{ name: 'https://pancake.vn/x.png', nextHopProtocol: '' }], 'pancake.vn'), '');
+  check('P5 không có entry cùng host ⇒ chuỗi rỗng (KHÔNG đoán)',
+    wirePickProto([], 'pancake.vn'), '');
+  check('P5 rỗng ⇒ chuỗi rỗng', wirePickProto(null, 'pancake.vn'), '');
+
+  /* Kiểm trên CODE THẬT (đã bỏ chú thích) — không khớp lời chú thích. */
+  check('P5 makeLane CÓ setLimit/getLimit (trần đổi được tại chỗ)',
+    /enqueue\.setLimit = \(next\) => \{[\s\S]{0,400}?laneParallel = Math\.max\(1, Math\.round\(next\) \|\| 1\);/.test(STRIPPED), true);
+  check('P5 makeLane dùng laneParallel (không còn chốt cứng tham số parallel)',
+    /if \(active < laneParallel && !waiters\.length && !pWaiters\.length\) start\(\);/.test(STRIPPED), true);
+  check('P5 wireApplyCaps siết ĐÚNG 4 làn HTTP của pancake.vn',
+    /apiSendLane, plan\.api/.test(STRIPPED) && /ctxFetchLane, plan\.ctx/.test(STRIPPED)
+    && /photoUploadLane, plan\.photo/.test(STRIPPED) && /sideEffectLane, plan\.side/.test(STRIPPED), true);
+  check('P5 wireApplyCaps KHÔNG đụng làn khi không phải HTTP/1.1',
+    /if \(!plan\.h1\) return '';/.test(STRIPPED), true);
+  check('P5 có nhịp tự siết lại (ctxFetchLane là lane AIMD tự nới lên)',
+    /setInterval\(function \(\) \{ try \{ if \(WIRE\.h1\) wireApplyCaps\(\); \}/.test(STRIPPED), true);
+  check('P5 có hàm chẩn đoán __ssbWire()',
+    /window\.__ssbWire = function \(\)/.test(STRIPPED), true);
+  check('P5 header version đã lên 1.93.16',
+    /@version\s+1\.93\.16-w200\.127/.test(SRC), true);
+}
+
 if (fails.length) {
   console.log(`✗ ${fails.length}/${pass + fails.length} kịch bản THẤT BẠI:\n`);
   fails.forEach((f) => console.log('  ✗ ' + f));

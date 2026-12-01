@@ -8,11 +8,12 @@ Thư mục này là **bản copy riêng** của userscript đã sửa. Từ nay 
 
 | File | Nội dung |
 |---|---|
-| `pancake-send-lite.user.js` | Bản sửa, `@version 1.93.15-w200.126` (nội bộ gọi là **1.93.15**) |
-| `test-verify.mjs` | Bộ test của riêng bản này — đọc chính file userscript **trong thư mục này** (481 kịch bản) |
+| `pancake-send-lite.user.js` | Bản sửa, `@version 1.93.16-w200.127` (nội bộ gọi là **1.93.16**) |
+| `test-verify.mjs` | Bộ test của riêng bản này — đọc chính file userscript **trong thư mục này** (506 kịch bản) |
 | `docs/SLOW-ACK-RECOVERY.md` | Logic phục hồi ACK chậm: 3 lớp, 4 lỗ hổng đã vá, cách nghiệm thu |
 | `docs/SEND-PATH-EXT-VS-SCRIPT.md` | Đối chiếu hợp đồng extension Pancake v2 `0.5.62` ↔ script (bản đã đánh dấu "ĐÃ SỬA") |
 | `docs/TAIL-SPEEDUP.md` | **Đuôi lô 169 s** của lô 19:15: số đo, chẩn đoán, 3 thay đổi C1–C3, cách đọc log lô sau |
+| `tools/wire-harness.mjs` | Chạy **nguyên khối mã** "trần kết nối của origin" (v1.93.16) trong môi trường giả: HTTP/1.1 ⇒ siết 6/3/3/2, h2/h3 ⇒ giữ 96, không đọc được ⇒ không đổi gì (21 tình huống) |
 | `tools/check-protocol-3.js` | Bản sửa của bản 2 (bản 2 in "(không đo được)" vì bộ đệm Resource Timing đầy 250 entry và vì khác miền thiếu `Timing-Allow-Origin`): nâng/xoá bộ đệm, `PerformanceObserver`, chờ entry, chốt "chỉ Pancake 1.1" hay "cả hệ thống 1.1" |
 | `tools/check-protocol-2.js` | Phân biệt HTTP/1.1 do **máy/đường mạng** (proxy/VPN/diệt virus) hay do **Pancake/CDN**: so `nextHopProtocol` của Pancake với Google/jsDelivr + kiểm chéo bằng `curl --http2` |
 | `tools/check-protocol.js` | Dán vào Console tab pancake.vn: in bảng host × giao thức (`h2`/`h3`/`http/1.1`) để biết API có bị trần 6 kết nối (~5,5 tin/s) hay không |
@@ -93,6 +94,24 @@ chứng nên sai là sai luôn.
    `noack` (⚠ + kiểm chứng nền), **không** `rejected`. Frame 1 task giữ đường nhanh như cũ.
 4. **P4** lưu 3 mẫu thô ACK rejected + in cuối lượt; TỔNG HỢP in `🧯 Bỏ qua N ACK …`.
 
+### F. Trần kết nối thật của origin — HTTP/1.1 thì "96 luồng" là ẢO (xem `docs/CHAM-DI-2026-12-01.md` §16)
+
+Đo 6 HAR: `wait` mỗi tin gần như không đổi (**908 ms** thời HTTP/2 · **1 071 ms** thời HTTP/1.1) ⇒ máy
+chủ Pancake không chậm đi. Cái đổi là **số tin bay cùng lúc**: HTTP/2 ghép kênh ⇒ đỉnh **19** lệnh
+⇒ 20,9 tin/s; HTTP/1.1 cần 1 kết nối/lệnh, Chrome chặn **6** ⇒ 6/1,071 = **5,6 tin/s**.
+Vì vậy lane khai 96 luồng chỉ tạo `blocked` 16 876 ms, không thêm thông lượng.
+
+| # | Trước | Bản này |
+|---|---|---|
+| W1 | `makeLane(96)` — trần chốt cứng, không đổi được lúc chạy | có `getLimit()`/`setLimit()` (nới = mở ghế ngay; siết = không cắt việc đang chạy) |
+| W2 | 96 luồng bất kể giao thức | đọc `nextHopProtocol` của origin: **HTTP/1.1 ⇒ API 6 · đọc lịch sử 3 · tải ảnh 3 · việc phụ 2**; h2/h3 giữ 96 |
+| W3 | không biết mình bị trần 6 | 1 dòng `🌐 … siết …` + hàm chẩn đoán `__ssbWire()` |
+| W4 | `ctxFetchLane` (AIMD) tự nới lại | siết lại mỗi 2 s khi là HTTP/1.1; đọc lại giao thức mỗi 180 s |
+| W5 | — | không đọc được giao thức ⇒ **không đổi gì** (không đoán) |
+
+Lưu ý: việc này **không** làm lô nhanh hơn trần 5,6 tin/s — nó bỏ hàng đợi ảo 17 s và làm kết quả
+HTTP về sau ~1,1 s thay vì ~18 s (bớt ca "⚠ chưa rõ" ⇒ bớt lệnh bù). Muốn vượt trần phải đi làn Socket.
+
 ### D. Sổ bền "FB đã báo không nhận" — đừng dò/thử lại (xem `docs/EXT-0562-NO-RESPONSE.md`)
 
 Soát mã extension thật `0.5.62` ta thấy: **khâu gửi có hạn 30 s** (`Wc`), còn **khâu dò global_id thì
@@ -134,6 +153,7 @@ Xoá sổ khi cần: `localStorage.removeItem('ssb_dead_conv_v1')` rồi F5 (t�
 | `áp dụng` | ≥ `ACK về MUỘN đã phân xử` | — |
 | `🛟 … chuyển Extension 1 lần` | > 0 khi có ACK rejected | 0 ⇒ B1 chưa ăn |
 | `✅ Socket đã sync x/y page sau Nms` | `N` > 0, `x = y` ở lô đầu phiên | 0–20 ms ⇒ B2 chưa ăn |
+| `🌐 … đi http/1.1 ⇒ chỉ 6 kết nối: siết …` | hiện **đúng 1 lần** khi origin là HTTP/1.1; `__ssbWire()` cho `lanes.api = 6` | không hiện ⇒ W2 chưa đọc được giao thức (xem `__ssbWire().proto`); `lanes.api = 96` ⇒ W4 chưa siết lại |
 | `⏳ Đuôi chờ xác nhận … lâu nhất X s` | giảm mạnh so với lô trước (169,1 s ở lô 19:15) | không giảm ⇒ đọc `đuôi chờ ngắn … N ca` / `Ext dò … tạm đóng K lần` để biết C1–C2 có ăn |
 | `🔒 Tạm đóng dò global_id qua Extension … nghỉ 30s` | chỉ hiện khi Ext thật sự chết | hiện ở lô Ext sống ⇒ nâng `TIMEOUT_MAX` 24 → 40 |
 | `🧭 … · bỏ lệnh dò Ext thứ 2 … N ca` | ≥ 0; > 0 khi làn dò ngập | — |
