@@ -226,6 +226,17 @@ in thêm dòng rỗng**. Số đầu là số nhóm **thực sự đã chạy** 
 
 ## 7. Đo tốc độ từ file HAR — `tools/har-latency.mjs`
 
+**Rút gọn HAR trước khi gửi/đọc — `tools/har-slim.mjs`** (mới): giữ đúng các trường cần đo
+(host, giao thức qua pseudo-header, `blocked`/`wait`/`receive`, status, thân body đã lọc) và
+xuất **JSONL 1 dòng/request**. Đo được: `send400.har` **17,2 MB → 210 KB** (584 dòng).
+
+```
+node tools/har-slim.mjs send400.har --only messages --out send400-slim.jsonl
+```
+
+Dùng khi cần gửi HAR cho người khác đọc, hoặc khi HAR 18 MB không mở nổi.
+Không dùng `har-slim` để kết luận tốc độ — việc đó là của `har-latency`.
+
 Câu hỏi cần trả lời mỗi khi người dùng báo chậm: **chậm vì phản hồi server, hay vì máy tự
 chờ?** Hai nguyên nhân dẫn tới hai cách sửa khác hẳn nhau, nên tách bằng số trước khi sửa.
 
