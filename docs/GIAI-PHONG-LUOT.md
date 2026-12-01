@@ -408,7 +408,7 @@ Chỉ đổi **số làn**, không đổi thứ tự kênh, không đổi phán 
 | tinnhanthread | 10-28 | 24 | 2,2 s | **10,7** | 912 ms |
 | send100 | 12-01 | 5 | 0,6 s | 7,9 | 374 ms |
 | send50 | 12-01 | 4 | 0,6 s | 7,2 | 448 ms |
-| send400 | 12-01 | 143 | 28,0 s | 5,1 | 1 071 ms |
+| send400 | 12-01 | 143 | 28,0 s | ~~5,1~~ **3,24** (xem §9.8) | 1 071 ms |
 | send | 11-24 | 51 | 12,9 s | 4,0 | 944 ms |
 
 Đối soát source extension `0.5.62_0/`: **`docs/DOI-SOAT-0.5.62.md`**.
@@ -529,3 +529,55 @@ HTTP/1.1 ⇒ trần 6 ống.
 
 **Chưa sửa (cần số trước):** giảm lưới chờ sync, và đổi `apiNoGidFirst` để lô nhỏ thử Socket
 trước. Cả hai đều **đổi kênh gửi** ⇒ phải có số của lô nhỏ trước, tránh đổi mù.
+
+### 9.8 `send400.har` đọc lại — **rút lại số "5,1 tin/s"**, và trần 6 ống đã hiện rành rành
+
+Đo lại toàn bộ file bằng `tools/har-latency.mjs` (mới thêm, để mọi số dưới đây tái lập được):
+
+```
+node tools/har-latency.mjs send400.har
+📄 send400.har  (143 lệnh gửi)
+⏱ phát xong 26,2s · chốt hết 44,1s · 3.24 tin/s
+🔌 ĐỒNG THỜI THẬT TRÊN DÂY (đã trừ xếp hàng): 6 request
+   blocked   p50 16.875,7ms · p90 17.095,3ms · max 17.452,2ms
+   wait      p50 1.071ms · p90 1.338,4ms · max 2.026,5ms
+   receive   p50 1,3ms · p90 2,1ms · max 8,6ms
+🧮 96 lệnh đầu: blocked TB 16.912,9ms · wait TB 1.117,5ms
+   ⇒ (96 ÷ 6) × wait 1.117,5ms = 17.879,3ms  (so với blocked TB 16.912,9ms)
+📈 TRẦN theo wait: 6 ống ÷ 1.116,5ms = 5.37 lệnh/s  (thực đo 3.24)
+🌐 giao thức: h2 0 · http/1.1 143
+```
+
+**Rút lại:** số cũ "send400 = 5,1 tin/s" là **nhịp PHÁT**, không phải tin/s chốt. Đo đúng:
+
+| cách đo | số |
+|---|---|
+| nhịp phát (26,2 s) | 5,47 lệnh/s |
+| **chốt hết (44,1 s)** | **3,24 tin/s** |
+
+Số 5,1 cũ nằm giữa hai số này vì mẫu số lấy mốc phát cuối chứ không phải mốc chốt cuối.
+
+**Điều quan trọng hơn — bốn số khớp nhau, chứng minh trần 6 ống là THẬT và ĐÃ có hiệu lực:**
+
+| đo | số | nếu đúng 6 ống thì phải bằng |
+|---|---|---|
+| đồng thời thật trên dây (trừ `blocked`) | **6** | 6 |
+| `blocked` TB của 96 lệnh đầu | 16 913 ms | (96 ÷ 6) × `wait` 1 118 = **17 879 ms** |
+| nhịp phát thực | **5,47**/s | 6 ÷ 1,117 s = **5,37**/s |
+| 143 tin × (1 ÷ 6 ống) × 1,1 s | 26,2 s | đúng bằng wall phát đo được |
+
+⇒ **Chrome đã tự xếp hàng ở 6 ống từ trước khi bản vá ra đời.** Nên hệ quả phải nói thẳng:
+
+1. **Kẹp làn API 96 → 6 KHÔNG làm nhanh hơn một giây nào.** Ống đã là 6; kẹp chỉ đổi chỗ xếp
+   hàng từ *trong Chrome* sang *trong script*. Giá trị thật của nó chỉ là: không giữ 96 Promise
+   cùng lúc (đỡ bộ nhớ) và không để request nằm chờ quá lâu tới mức bị timeout 30 s cắt ngang.
+2. **Trần tốc độ trên HTTP/1.1 = 6 ÷ `wait`.** Muốn nhanh hơn chỉ có 3 đường: giảm `wait`
+   (server, không làm được), giảm số vòng request cho mỗi tin (đã là 1), hoặc **không dùng HTTP**
+   — tức là Socket/WebSocket.
+3. **Vì sao "600 con lâu":** 600 tin trên HTTP/1.1 = 600 ÷ 5,37 = **112 s là SÀN**, không có
+   cách nào nhanh hơn dù làn đặt 6 hay 96. Cùng 600 tin đi Socket là vài giây. Lô lớn không
+   chậm vì nó lớn — nó **được** đi Socket, còn lô nhỏ bị rơi vào làn API (log 90 chat: 96 % API).
+
+**Ghi chú về `_blocked_queueing`:** giá trị này trong file chỉ **2,8 ms** trong khi `blocked`
+= 16 069 ms. Đừng dùng `_blocked_queueing` để kết luận "không xếp hàng" — với HTTP/1.1 nó
+không phản ánh thời gian chờ ống.
