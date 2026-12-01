@@ -1983,6 +1983,63 @@ check('reset đầu lượt phải xoá CẢ HAI chỉ mục của danh sách g�
     }
   }
 
+  // ── W125: mẫu phải thuộc LƯỢT NÀY, và trần làn phải đọc được ─────────────
+  {
+    const noteSrc = extractFn('noteApiProtocol');
+    const TIME_ORIGIN = 1796100000000;   // lúc tab mở
+    const NOW_REL = 600000;              // đang ở phút thứ 10 của tab
+    const mk = (since) => {
+      const ctl = { h2: 0, h11: 0, unknown: 0, blockedMsTotal: 0, blockedN: 0, blockedMax: 0,
+                    waitMsTotal: 0, waitN: 0, cappedAt: 0, lastChangeAt: 0, seen: 0, since };
+      const perf = { now: () => NOW_REL, timeOrigin: TIME_ORIGIN, getEntriesByType: () => entries };
+      const entries = [];
+      const fn = new Function('performance', 'apiProtoCtl', 'applyApiProtoCap',
+        noteSrc + '\nreturn noteApiProtocol;')(perf, ctl, () => {});
+      return { fn, ctl, entries };
+    };
+    /* Request của LƯỢT TRƯỚC: bắt đầu lúc tab mới mở (startTime 1 000 ms), vừa mới xong
+     * (responseEnd = NOW_REL - 100) nên luật 3 s CŨ sẽ nhận oan. Nay phải bị loại vì
+     * `since` (mốc bấm gửi) nằm SAU thời điểm request bắt đầu. */
+    const oldEntry = { name: 'https://pancake.vn/api/v1/pages/1/conversations/2/messages?x=1',
+      nextHopProtocol: 'http/1.1', startTime: 1000, requestStart: 1002,
+      responseStart: 2000, responseEnd: NOW_REL - 100 };
+    // since = lúc bấm gửi = 60 s trước hiện tại (tương đối) ⇒ 540 000 ms
+    const SINCE_REL = NOW_REL - 60000;
+    const t = mk(TIME_ORIGIN + SINCE_REL);
+    t.entries.push(oldEntry);
+    t.fn();
+    check('[W125] request của LƯỢT TRƯỚC không được tính (h11 = 0)', t.ctl.h11, 0);
+    check('[W125] request của LƯỢT TRƯỚC không được đọc (seen = 0)', t.ctl.seen, 0);
+
+    // Request của lượt NÀY (bắt đầu SAU mốc bấm gửi) thì phải được nhận
+    const t2 = mk(TIME_ORIGIN + SINCE_REL);
+    t2.entries.push({ name: 'https://pancake.vn/api/v1/pages/1/conversations/2/messages?x=1',
+      nextHopProtocol: 'http/1.1', startTime: SINCE_REL + 500, requestStart: SINCE_REL + 502,
+      responseStart: SINCE_REL + 1500, responseEnd: NOW_REL - 100 });
+    t2.fn();
+    check('[W125] request của LƯỢT NÀY được nhận (h11 = 1)', t2.ctl.h11, 1);
+  }
+  // apiProtoSnapshot: trần làn API đọc ĐÚNG giá trị làn đang áp, không phải hằng số
+  {
+    const snapSrc = extractFn('apiProtoSnapshot');
+    const mkSnap = (laneCap, ctl) => new Function('apiProtoCtl', 'apiSendLane', 'HTTP1_MAX_CONNECTIONS',
+      snapSrc + '\nreturn apiProtoSnapshot;')(ctl, { getLimit: () => laneCap }, 6);
+    const ctl = { seen: 12, h2: 1, h11: 11, unknown: 0, blockedMsTotal: 33, blockedN: 11,
+                  blockedMax: 16875, waitMsTotal: 11000, waitN: 11, cappedAt: 6 };
+    check('[W125] snapshot.cap = trần làn THẬT (6)', mkSnap(6, ctl)().cap, 6);
+    check('[W125] snapshot.cap đọc làn 96 khi chưa kẹp', mkSnap(96, ctl)().cap, 96);
+    check('[W125] snapshot.blockedAvg = 33/11 = 3', mkSnap(6, ctl)().blockedAvg, 3);
+    check('[W125] snapshot không có làn ⇒ cap 0, không văng', (() => {
+      const f = new Function('apiProtoCtl', 'apiSendLane', 'HTTP1_MAX_CONNECTIONS',
+        snapSrc + '\nreturn apiProtoSnapshot;')(ctl, null, 6);
+      try { return f().cap; } catch (e) { return 'THREW'; }
+    })(), 0);
+  }
+  // log phải in được số khởi động (không có số thì không nghiệm thu được lô nhỏ)
+  check('[W125] dòng WAVE in khởi động sync + kênh đầu + tới lệnh đầu',
+    /khởi động sync ' \+ \(waveDiag\.sockSyncWaitMs/.test(SRC), true);
+  check('[W125] có đo chờ Socket sync vào waveDiag', /waveDiag\.sockSyncWaitMs = /.test(SRC), true);
+
   // ── Không đụng đường gửi ─────────────────────────────────────────────────
   check('[W124] KHÔNG thêm lệnh gửi nào (không có fetch mới trong bộ đo)',
     /fetch\(/.test(extractFn('noteApiProtocol')), false);

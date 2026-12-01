@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BOTFAKE LITE (Wave 200 · Tab + Clipboard)
 // @namespace    salescript
-// @version      1.93.11-w200.124b
+// @version      1.93.11-w200.125
 // @description  BOTFAKE — nền v1.91.72 Tab + Clipboard, điều phối Wave 200 cục bộ trong tab Pancake (4 làn chính + 2 làn bù song song).
 // @author       SALESCRIPT
 // @match        https://pancake.vn/*
@@ -62,7 +62,7 @@
   /* ============================ HẰNG SỐ ============================ */
 
   const PANEL_ID = 'ssb-root';          // ssb = SaleScript Bulk — không đụng pk-*/adj-*/pancake-* của script khác
-  const APP_VERSION = '1.93.11-W200.124b'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
+  const APP_VERSION = '1.93.11-W200.125'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
   const STYLE_ID = 'ssb-style';
 
   const MAX_NAME_LIST = 12;             // số tên hiển thị khi xác nhận
@@ -7354,7 +7354,7 @@
     return result;
   }
 
-  /* ═══ [1.93.11-W200.124b] TRẦN 6 KẾT NỐI CỦA HTTP/1.1 — ĐO ĐƯỢC, KHÔNG ĐOÁN ═══
+  /* ═══ [1.93.11-W200.125] TRẦN 6 KẾT NỐI CỦA HTTP/1.1 — ĐO ĐƯỢC, KHÔNG ĐOÁN ═══
    * Log + HAR ngày 2026-12-01 (5 file, 158 lệnh gửi) đo bằng Chrome DevTools HAR:
    *   file        ngày        n    giao thức   kết nối TCP   blocked p50   lệnh/s
    *   tinnhanthread 10-28     24   HTTP/2         1            2 ms        20,9
@@ -7385,6 +7385,7 @@
     cappedAt: 0,                   // 0 = chưa kẹp; >0 = làn trần đã bị kẹp xuống mức này
     lastChangeAt: 0,
     seen: 0,                       // số entry Resource Timing đã đọc (để biết bộ đo CÓ CHẠY)
+    since: 0,                      // [W125] epoch lúc bắt đầu lượt: chỉ nhận mẫu SINH RA sau mốc này
   };
   /** Đọc giao thức + thời gian xếp hàng của request VỪA xong, từ Resource Timing.
    *  `nextHopProtocol` là nguồn DUY NHẤT cho biết h2 hay http/1.1 — HAR của Chrome
@@ -7410,7 +7411,17 @@
         const en = list[i];
         if (!en || en._bfSeen) continue;
         if (!/\/messages(\?|$)/.test(en.name || '')) continue;
-        if (nowRel !== null && en.responseEnd > 0 && (nowRel - en.responseEnd) > 3000) continue;
+        if (nowRel !== null && en.responseEnd > 0) {
+          /* [W125] Nếu đồng hồ ĐO ĐƯỢC (có `responseStart`) thì còn phải kiểm thêm: mẫu thuộc
+           * lượt NÀY hay lượt trước? Mẫu của lượt trước đã bị luật cũ (3 s) loại, nhưng luật
+           * 3 s là mẹo chứ không phải sự thật — nó bỏ oan ca mở trang mới rồi bấm gửi ngay.
+           * Nay dùng mốc THẬT: request phải BẮT ĐẦU sau lúc lượt gửi bắt đầu. */
+          const since = apiProtoCtl.since || 0;
+          const startAbs = (typeof performance !== 'undefined' && performance.timeOrigin ? performance.timeOrigin : 0)
+            + (en.requestStart || en.startTime || 0);
+          if (since > 0 && startAbs > 0 && startAbs < since) continue;   // request của lượt trước
+          if (nowRel - en.responseEnd > 3000) continue;                  // vẫn giữ luật 3 s cho ca thiếu mốc
+        }
         if (nowRel === null && !en.responseEnd) continue;
         try { en._bfSeen = 1; } catch (e0) { /* ignore */ }
         apiProtoCtl.seen = (apiProtoCtl.seen || 0) + 1;
@@ -7436,6 +7447,20 @@
     } catch (e) { /* đo không bao giờ được làm hỏng lượt gửi */ }
   }
   /** Kẹp làn API theo giao thức ĐÃ ĐO. Chỉ đổi khi thật sự cần (tránh setLimit liên tục). */
+  /** [W125] MỘT câu trả lời cho "làn API đã kẹp chưa" — đọc được từ bộ test, không phải suy từ log.
+   *  `cap` = trần THẬT đang áp lên làn API (0 nếu làn không có setLimit). */
+  function apiProtoSnapshot() {
+    const C = apiProtoCtl || {};
+    let cap = 0;
+    try { cap = (apiSendLane && typeof apiSendLane.getLimit === 'function') ? apiSendLane.getLimit() : 0; } catch (e) { cap = 0; }
+    return {
+      seen: C.seen || 0, h2: C.h2 || 0, h11: C.h11 || 0, unknown: C.unknown || 0,
+      blockedAvg: C.blockedN ? Math.round(C.blockedMsTotal / C.blockedN) : 0,
+      blockedMax: C.blockedMax || 0,
+      waitAvg: C.waitN ? Math.round(C.waitMsTotal / C.waitN) : 0, waitN: C.waitN || 0,
+      cap, cappedAt: C.cappedAt || 0,
+    };
+  }
   function applyApiProtoCap() {
     try {
       if (typeof apiSendLane === 'undefined' || !apiSendLane || typeof apiSendLane.setLimit !== 'function') return;
@@ -8327,6 +8352,9 @@
     if (triedCh.length) {
       seq = seq.filter((x) => triedCh.indexOf(x) < 0);
     }
+    /* [W125] Kênh mà chat ĐẦU TIÊN của lượt sẽ thử trước. Đây là biến số quyết định tốc độ
+     * của lô nhỏ: rơi vào `api` thì đi HTTP/1.1 (trần 6 ống), rơi vào `socket` thì đi WebSocket. */
+    try { if (!waveDiag.firstCh && seq.length) waveDiag.firstCh = seq[0]; } catch (eFc) { /* ignore */ }
     for (let i = 0; i < seq.length; i++) {
       const ch = seq[i];
       if (state.stopRequested) break;
@@ -9327,6 +9355,11 @@
     const pending = pages.filter((pid) => !isPageSocketReady(pid));
     if (!pending.length) return { waited: 0, ready: pages.length, pages: pages.length };
     const t0 = Date.now();
+    /* [W125] Ghi lại thời gian CHỜ SYNC vào waveDiag — đây là phần lớn nhất của "khởi động"
+     * ở lô nhỏ (tới 8 000 ms lưới chống treo) và trước đây không hề xuất hiện trong log. */
+    const noteSyncWait = () => {
+      try { waveDiag.sockSyncWaitMs = (waveDiag.sockSyncWaitMs || 0) + (Date.now() - t0); } catch (eSw) { /* ignore */ }
+    };
     try { logLine('🔌 Chờ Socket báo sync (thức ngay khi xong, không có hạn chờ cứng)…'); } catch (e0) { /* ignore */ }
     const waits = pending.map((pid) => {
       const warm = socketWarmPromises[pid];
@@ -9343,6 +9376,7 @@
       guard,
       stopSignal().then(() => 'stop'),
     ]);
+    noteSyncWait();
     if (winner === 'guard') {
       try { logLine('⚠ Socket không báo sync sau ' + SOCK_SYNC_HANG_GUARD_MS + 'ms (initSocket treo) — chạy tiếp, không đứng chờ.'); } catch (eg) { /* ignore */ }
     }
@@ -9429,6 +9463,9 @@
   };
   const waveDiag = {
     waveSize: 0, configuredGapMs: 0, quickEnabled: false, plannedWaves: 0, wavesStarted: 0,
+    startedAt: 0, firstFireAt: 0,     // [W125] mốc bấm gửi / mốc lệnh ĐẦU TIÊN rời máy
+    sockSyncWaitMs: 0,               // [W125] tổng thời gian chờ Socket báo sync TRƯỚC wave đầu
+    firstCh: '',                     // [W125] kênh của lệnh ĐẦU TIÊN (api/ext/socket)
     gateWaitMsTotal: 0, gateWaitMsMax: 0,
     maxMainInFlight: 0, mainCapMinObserved: 0, mainCapFinal: 0, mainCapDownshifts: 0, mainCapUpshifts: 0,
     maxSocketRetryQueue: 0, maxSocketRetryActive: 0,
@@ -10327,7 +10364,14 @@
         logLine('🌊 WAVE: script ' + APP_VERSION + ' · ' + waveDiag.wavesStarted + '/' + waveDiag.plannedWaves + ' wave · size ' + waveDiag.waveSize
           + ' · gap cấu hình ' + waveDiag.configuredGapMs + 'ms · Gửi nhanh ' + (waveDiag.quickEnabled ? 'BẬT' : 'TẮT')
           + ' · main cap ' + waveDiag.mainCapMinObserved + '–96 (cuối ' + waveDiag.mainCapFinal + ', hạ/tăng ' + waveDiag.mainCapDownshifts + '/' + waveDiag.mainCapUpshifts + ') / active max ' + waveDiag.maxMainInFlight
-          + ' · Socket/page cap ' + socketLaneFloor + '–' + SOCKET_LANE_MAX + (socketLaneFloor !== SOCKET_LANE_MIN ? ' (sàn tự đặt)' : '') + ' · wave→cổng TB/max '
+          + ' · Socket/page cap ' + socketLaneFloor + '–' + SOCKET_LANE_MAX + (socketLaneFloor !== SOCKET_LANE_MIN ? ' (sàn tự đặt)' : '')
+          /* [W125] KHỞI ĐỘNG — chi phí CỐ ĐỊNH của lượt, không nằm trong "Phát lệnh":
+           *   `sync` = chờ Socket báo sync trước wave đầu (0 nếu không phải chờ)
+           *   `tới lệnh đầu` = từ lúc bấm gửi tới lúc lệnh đầu tiên thật sự rời máy.
+           * Lô nhỏ bị chi phí này chia cho ít chat ⇒ "600 con lâu hơn 10k" là ở đây. */
+          + ' · khởi động sync ' + (waveDiag.sockSyncWaitMs || 0) + 'ms · kênh đầu ' + (waveDiag.firstCh || '?') + ' · tới lệnh đầu '
+          + (waveDiag.firstFireAt && waveDiag.startedAt ? Math.max(0, waveDiag.firstFireAt - waveDiag.startedAt) : 0) + 'ms'
+          + ' · wave→cổng TB/max '
           + (waveDiag.wavesStarted ? Math.round(waveDiag.gateWaitMsTotal / waveDiag.wavesStarted) : 0) + '/' + waveDiag.gateWaitMsMax + 'ms'
           + ' · peak Socket queue/active/cool ' + waveDiag.maxSocketRetryQueue + '/' + waveDiag.maxSocketRetryActive + '/' + waveDiag.maxSocketCooldown
           + ' · peak Ext queue/active ' + waveDiag.maxExtQueue + '/' + waveDiag.maxExtActive
@@ -12444,6 +12488,15 @@
     const WAVE_SIZE = Math.max(1, Math.min(100000, parseInt((waveEl && waveEl.value) || '200', 10) || 200));
     const gapRaw = parseInt((gapEl && gapEl.value) || '250', 10);
     const WAVE_GAP = isNaN(gapRaw) ? 250 : Math.max(0, Math.min(60000, gapRaw));
+    /* [W125] MỐC BẮT ĐẦU LƯỢT — hai việc, cả hai đều để đo ĐÚNG:
+     *  (a) `apiProtoCtl.since`: bộ đo giao thức chỉ nhận mẫu SINH RA SAU mốc này, nên mẫu
+     *      của lượt trước không bao giờ bị tính vào lượt này (không kẹp làn oan).
+     *  (b) `waveDiag.startedAt`: để in được "khởi động" = thời gian từ bấm gửi tới lệnh đầu
+     *      tiên rời máy. Đây là chi phí CỐ ĐỊNH của lượt (chờ Socket sync, chờ warm-up), nên
+     *      lô càng nhỏ càng bị nó chi phối — chính là hiện tượng "600 con lâu hơn 10k". */
+    apiProtoCtl.since = Date.now();
+    waveDiag.startedAt = apiProtoCtl.since;
+    waveDiag.firstFireAt = 0;
     // gửi theo từng nhóm nội dung (câu khác câu → chữ khác chữ)
     sendGroups = buildSendGroups(targets, state.savedLists, typedText);
     // v1.82.5 — cùng 1 chat chỉ nằm 1 nhóm: nếu 2 câu cùng chứa 1 chat thì giữ lần đầu, không bắn 2 lần.
@@ -13176,6 +13229,9 @@
             const _tAcq0 = Date.now();
             const gotMainSlot = await acquireMainSlot();
             if (!gotMainSlot) return null;
+            /* [W125] Mốc lệnh ĐẦU TIÊN thật sự được phát (đã có slot, sắp gọi kênh). Chênh với
+             * `startedAt` là toàn bộ chi phí khởi động — phần này KHÔNG nằm trong "Phát lệnh". */
+            if (!waveDiag.firstFireAt) { waveDiag.firstFireAt = Date.now(); }
             /* [v1.92.53] ĐO ĐÚNG CHỖ CHỜ SLOT. `_tAcq0 → sau acquireMainSlot` là TOÀN BỘ thời gian
              * chờ, kể cả khi slot được CHUYỀN TRỰC TIẾP (releaseMainSlot → shift → resolve(true)),
              * ca không phải chờ vẫn ra ~0 ms. Vì vậy chỉ cộng vào `slotAcqPosMs` khi thực sự > 0;

@@ -474,3 +474,58 @@ nào thực hiện lệnh gửi (404 không có trong mã đường gửi). Cũn
 | `· entry 0` | bộ đo **vẫn hỏng** ⇒ bản vá chưa nghiệm thu được, đừng tin `trần h1.1 6` |
 | `entry ≥ 8` + `http/1.1` trội + `làn API 6 (kẹp 6)` | bản vá **chạy đúng**; đọc `blocked max`, phải < 50 ms |
 | `entry ≥ 8` + `h2` trội + `làn API 96` | edge trả h2 ⇒ **không kẹp** (đúng, giữ tốc độ) |
+
+### 9.7 W200.125 — "gửi 10k nhanh, gửi 600 lâu": đo được nguyên nhân
+
+Đối chiếu **30 lô thật** trong bộ log 16-11 → 22-11 (tổng 0,5–15 336 chat), đo bằng đồng hồ
+trong log chứ không bằng cảm giác:
+
+| lô (chat) | kênh | ms/chat |
+|---|---|---|
+| 941 | 211 Socket | **3,3** |
+| 1 694 | 473 Socket | **3,5** |
+| 6 676 | 99 % Socket | **3,8** |
+| 15 336 | 98 % Socket | **9,8** |
+| 90 | **85 API + 4 Socket** | 2,2 |
+| 8 249 | 99,6 % Socket | 61,6 |
+| 12 020 | 99,6 % Socket | 60,6 |
+
+Ba lô nhanh nhất nằm ở **941–6 676 chat**; hai lô chậm nhất (54–68 ms/chat) đều đi Socket.
+Cùng 6 920 chat có lúc 6,8 ms/chat, lúc 13 ms/chat ⇒ **cỡ lô không phải biến số**. Hai biến số thật:
+
+**① Chi phí cố định của lượt (chỉ đau ở lô nhỏ).** Trước wave đầu có **hai việc chạy nối tiếp**:
+
+```
+12:34:07  🔌 Chờ Socket báo sync (thức ngay khi xong, không có hạn chờ cứng)…   ← lượt này 12 s
+12:34:19  🌊 Wave 1/3 — qua cổng 837/1000 sau 10037ms
+```
+
+`waitSocketsReadyForSend` có **lưới chống treo 8 000 ms** (`SOCK_SYNC_HANG_GUARD_MS`) và đo được
+**12 s** ở lô 2 411 chat. Thời gian này **không nằm trong dòng "Phát lệnh"** nên trước đây vô hình:
+12 s chia cho 10 000 chat = 1,2 ms/chat; chia cho 600 chat = **20 ms/chat**.
+
+**② Lô nhỏ rơi vào làn API (HTTP/1.1).** Log 90 chat: `[API: 85 · Socket: 4]` = **96 % API**.
+Mã: `isSmallBatch = total <= 20` ⇒ Socket chưa ấm thì đi Ext/API; và khi chat đã biết chắc thiếu
+`global_id`, `ctx.apiNoGidFirst = true` đưa `api` lên **đầu** thứ tự kênh (dòng 8316). Làn API =
+HTTP/1.1 ⇒ trần 6 ống.
+
+**Đã sửa (chỉ ĐO, không đổi kênh nào, không thêm lệnh gửi):**
+
+1. `apiProtoCtl.since` = mốc bấm gửi. Bộ đo giao thức chỉ nhận request **bắt đầu sau** mốc này
+   ⇒ **không bao giờ kẹp làn bằng mẫu của lượt trước**. Luật 3 s cũ (mẹo) vẫn giữ cho ca thiếu mốc.
+2. `apiProtoSnapshot()` — hàm trả về trần làn API **thật đang áp** (`cap`) cùng `blocked`/`wait`,
+   để test đọc được số chứ không phải suy từ log.
+3. Dòng `🌊 WAVE` in thêm: `khởi động sync <ms> · kênh đầu <api|ext|socket> · tới lệnh đầu <ms>`.
+   Đây là hai con số để chứng minh nguyên nhân ① và ② ở lô sau.
+
+**Nghiệm thu lô nhỏ (~600 chat):**
+
+| thấy gì | nghĩa |
+|---|---|
+| `khởi động sync 0ms` | Socket đã ấm sẵn ⇒ chi phí ① không có, chậm là do chỗ khác |
+| `khởi động sync` lớn (2–8 s) | đúng nguyên nhân ①: **lô nhỏ bị chia cho ít chat** |
+| `kênh đầu api` | lô sẽ đi HTTP/1.1 ⇒ đọc tiếp `entry` + `làn API` ở dòng `🌐 API NỀN` |
+| `kênh đầu socket` | đi WebSocket ⇒ phải nhanh (3–4 ms/chat như các lô 941–6 676) |
+
+**Chưa sửa (cần số trước):** giảm lưới chờ sync, và đổi `apiNoGidFirst` để lô nhỏ thử Socket
+trước. Cả hai đều **đổi kênh gửi** ⇒ phải có số của lô nhỏ trước, tránh đổi mù.
