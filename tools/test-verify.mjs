@@ -2153,6 +2153,46 @@ check('reset đầu lượt phải xoá CẢ HAI chỉ mục của danh sách g�
       check('[W127] run-time: pageId là chuỗi', typeof (sent[0] && sent[0].pageId), 'string');
     }));
   }
+  // ── W128: PHẢI có LỜI GỌI, không chỉ có định nghĩa ───────────────────────
+  {
+    /* CA HỒI QUY LỚN NHẤT: W126 định nghĩa `startApiProtoObserver()` nhưng KHÔNG BAO GIỜ
+     * gọi ⇒ observer không tồn tại ⇒ `entry 0` ở 3 lô liên tiếp mà test vẫn XANH, vì test
+     * chỉ kiểm "hàm có tồn tại", không kiểm "hàm có được gọi". Bài học: kiểm LỜI GỌI. */
+    const code = stripComments(SRC);
+    check('[W128] CÓ gọi startApiProtoObserver() ở phạm vi ngoài hàm',
+      /(^|[^\w.])startApiProtoObserver\s*\(\s*\)\s*;/.test(code), true);
+    /* Không được chỉ có đúng 1 lần xuất hiện là `function startApiProtoObserver(`.
+     * Đếm: phải có ít nhất 2 chỗ (1 khai báo + ≥1 lời gọi). */
+    const occurrences = (code.match(/startApiProtoObserver/g) || []).length;
+    check('[W128] startApiProtoObserver xuất hiện ≥2 lần (khai báo + lời gọi)', occurrences >= 2, true);
+    check('[W128] CÓ gọi raiseResourceTimingBuffer()', /(^|[^\w.])raiseResourceTimingBuffer\s*\(\s*\)\s*;/.test(code), true);
+    check('[W128] nâng buffer Resource Timing lên 10 000 entry',
+      /setResourceTimingBufferSize\(10000\)/.test(code), true);
+    check('[W128] có xử lý resourcetimingbufferfull (không mất mẫu khi đầy)',
+      /resourcetimingbufferfull/.test(code), true);
+
+    /* Kiểm run-time: adapter `performance` giả + PerformanceObserver giả ⇒ observer phải
+     * được TẠO và `observe()` phải được gọi. Đây là bằng chứng "có chạy thật". */
+    let observed = 0;
+    const fakePerf = {
+      now: () => 1000,
+      timeOrigin: 1700000000000,
+      setResourceTimingBufferSize: () => {},
+      addEventListener: () => {},
+      PerformanceObserver: class { observe() { observed++; } },
+    };
+    const ctl = { h2: 0, h11: 0, unknown: 0, blockedMsTotal: 0, blockedN: 0, blockedMax: 0,
+                  waitMsTotal: 0, waitN: 0, cappedAt: 0, lastChangeAt: 0, seen: 0, since: 0, byProto: {} };
+    const boot = new Function('performance', 'apiProtoCtl', 'applyApiProtoCap', 'apiProtoObs',
+      extractFn('takeApiProtoEntry') + '\n' + extractFn('raiseResourceTimingBuffer') + '\n'
+      + extractFn('startApiProtoObserver') + '\n'
+      + 'return { buf: raiseResourceTimingBuffer(), obs: startApiProtoObserver() };'
+    )(fakePerf, ctl, () => {}, { started: false, fail: '' });
+    check('[W128] run-time: bật buffer thành công', boot.buf, true);
+    check('[W128] run-time: observer được khởi động', boot.obs, true);
+    check('[W128] run-time: observe() được gọi 1 lần', observed, 1);
+  }
+
   // số "tin/phút" không được lấy TỔNG chat làm tử số
   check('[W127] tin/phút tính trên số TỚI NƠI, không phải tổng chat',
     /sumNow\.okTotal \/ Math\.max\(1, \(Date\.now\(\) - batchStats\.startedAt\)/.test(SRC), true);

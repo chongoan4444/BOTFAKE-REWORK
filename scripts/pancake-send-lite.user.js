@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BOTFAKE LITE (Wave 200 · Tab + Clipboard)
 // @namespace    salescript
-// @version      1.93.11-w200.127
+// @version      1.93.11-w200.128
 // @description  BOTFAKE — nền v1.91.72 Tab + Clipboard, điều phối Wave 200 cục bộ trong tab Pancake (4 làn chính + 2 làn bù song song).
 // @author       SALESCRIPT
 // @match        https://pancake.vn/*
@@ -62,7 +62,7 @@
   /* ============================ HẰNG SỐ ============================ */
 
   const PANEL_ID = 'ssb-root';          // ssb = SaleScript Bulk — không đụng pk-*/adj-*/pancake-* của script khác
-  const APP_VERSION = '1.93.11-W200.127'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
+  const APP_VERSION = '1.93.11-W200.128'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
   const STYLE_ID = 'ssb-style';
 
   const MAX_NAME_LIST = 12;             // số tên hiển thị khi xác nhận
@@ -7357,7 +7357,7 @@
     return result;
   }
 
-  /* ═══ [1.93.11-W200.127] TRẦN 6 KẾT NỐI CỦA HTTP/1.1 — ĐO ĐƯỢC, KHÔNG ĐOÁN ═══
+  /* ═══ [1.93.11-W200.128] TRẦN 6 KẾT NỐI CỦA HTTP/1.1 — ĐO ĐƯỢC, KHÔNG ĐOÁN ═══
    * Log + HAR ngày 2026-12-01 (5 file, 158 lệnh gửi) đo bằng Chrome DevTools HAR:
    *   file        ngày        n    giao thức   kết nối TCP   blocked p50   lệnh/s
    *   tinnhanthread 10-28     24   HTTP/2         1            2 ms        20,9
@@ -7397,12 +7397,29 @@
    * Lô 611 chat có **576 request `/messages`** ⇒ khi `noteApiProtocol()` hỏi
    * `getEntriesByType('resource')`, 576 request đó ĐÃ BỊ ĐẨY KHỎI buffer, chỉ còn
    * entry của JS/CSS/ảnh ⇒ regex `/messages` không khớp gì ⇒ `entry 0`, `chưa có mẫu`.
-   * Đó đúng là log 20:38 ngày 2026-12-01 (bản W200.127 đã sửa xong lỗi đồng hồ mà vẫn 0).
+   * Đó đúng là log 20:38 ngày 2026-12-01 (bản W200.128 đã sửa xong lỗi đồng hồ mà vẫn 0).
    *
    * `observe({ buffered: true })` nhận được MỌI entry kể từ lúc trang mở, không bị
    * giới hạn 250. Đây là nguồn duy nhất đáng tin cho lô lớn.
    * KHÔNG đọc số gì khác từ đây, KHÔNG chặn đường gửi. */
   const apiProtoObs = { started: false, fail: '' };
+  /** [W128] Nâng trần buffer Resource Timing (mặc định 250 entry) — nếu không, lô ≥ 250
+   *  request sẽ mất mẫu trước khi kịp đọc. Chỉ đọc số đo, không ảnh hưởng đường gửi. */
+  function raiseResourceTimingBuffer() {
+    try {
+      if (typeof performance === 'undefined') return false;
+      if (typeof performance.setResourceTimingBufferSize === 'function') {
+        performance.setResourceTimingBufferSize(10000);
+      }
+      if (typeof performance.addEventListener === 'function') {
+        performance.addEventListener('resourcetimingbufferfull', () => {
+          try { noteApiProtocol(); } catch (e) { /* ignore */ }
+          try { performance.setResourceTimingBufferSize(10000); } catch (e2) { /* ignore */ }
+        });
+      }
+      return true;
+    } catch (e) { return false; }
+  }
   function startApiProtoObserver() {
     if (apiProtoObs.started) return true;
     try {
@@ -7546,6 +7563,15 @@
     } catch (e) { /* ignore */ }
   }
   const apiSendLane = makeLane(API_SEND_PARALLEL);
+  /* [W128] LỖI CỦA W126: `startApiProtoObserver()` được ĐỊNH NGHĨA nhưng **chưa bao giờ
+   * được GỌI** ⇒ observer không tồn tại ⇒ `entry 0` ở cả 3 lô liên tiếp (kể cả sau khi
+   * tôi tuyên bố "đã sửa"). Đây là lần thứ tư cùng một chỗ hỏng — và lần này nguyên nhân
+   * không phải spec, mà là một lời gọi bị rơi khỏi mã.
+   * Nay gọi NGAY tại đây, và có test kiểm CHÍNH lời gọi này (không chỉ kiểm hàm tồn tại).
+   * `raiseResourceTimingBuffer()` nâng buffer 250 → 10 000 entry để lô 600 chat không
+   * bị đẩy mẫu ra ngoài trước khi đọc. */
+  try { raiseResourceTimingBuffer(); } catch (e) { /* ignore */ }
+  try { startApiProtoObserver(); } catch (e) { /* ignore */ }
   const ctxFetchLane = makeAdaptiveLane(CTX_FETCH_INITIAL, CTX_FETCH_MIN, CTX_FETCH_MAX);
   const photoUploadLane = makeLane(PHOTO_UPLOAD_PARALLEL);
   const gidExtLane = makeAdaptiveLane(GID_EXT_INITIAL, GID_EXT_MIN, GID_EXT_MAX);

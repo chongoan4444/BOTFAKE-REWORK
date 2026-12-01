@@ -702,3 +702,43 @@ Ba lỗi chồng nhau, cả ba đều làm đường Ext chết:
 - `Ext: không gid` phải biến mất ⇒ các ca trước đây ❌ 55 sẽ đi Socket ngay,
   không phải chờ 19 s;
 - `🚫 lần chặn ngoài 24h` vẫn còn (đó là khách thật sự ngoài cửa sổ) — đừng nhầm với lỗi.
+
+### 9.11 W200.128 — `entry 0` lần thứ tư: HÀM ĐƯỢC VIẾT NHƯNG CHƯA BAO GIỜ ĐƯỢC GỌI
+
+Sau W126 tôi tuyên bố "đã sửa xong lỗi buffer 250". Log 21:03 (W200.127) vẫn:
+
+```
+🔌 GIAO THỨC: CHƯA ĐO ĐƯỢC (entry 0) · blocked/server: CHƯA ĐỦ MẪU (n=0, cần ≥8)
+```
+
+Kiểm lại mã đã commit:
+
+```
+git show HEAD:scripts/pancake-send-lite.user.js | grep -c "try { startApiProtoObserver(); }"
+0
+```
+
+`startApiProtoObserver()` **được định nghĩa** (dòng 7406) nhưng **không có một lời gọi nào**
+trong toàn file. Observer chưa từng được tạo ⇒ `entry 0` ở **cả 3 lô liên tiếp**.
+
+**Vì sao 4 lớp test không bắt được:** mọi test cũ đều kiểm *"hàm có tồn tại / thân hàm có
+logic đúng"*, không test nào kiểm *"hàm có được GỌI"*. Đây là khoảng trống test, không phải
+khoảng trống kiến thức — tôi đã sửa đúng thuật toán nhưng không nối dây.
+
+**Đã sửa:**
+
+1. Gọi `startApiProtoObserver()` **ngay sau khi khai báo `apiSendLane`** (phạm vi thực thi,
+   không nằm trong nhánh nào).
+2. Thêm `raiseResourceTimingBuffer()`: `setResourceTimingBufferSize(10000)` +
+   nghe `resourcetimingbufferfull` ⇒ khi đầy thì đọc hết rồi bơm lại, **không mất mẫu**.
+3. Test mới `[W128]` kiểm **LỜI GỌI**, không chỉ kiểm định nghĩa:
+   - `startApiProtoObserver` phải xuất hiện **≥ 2 lần** (1 khai báo + ≥ 1 lời gọi),
+   - `raiseResourceTimingBuffer()` phải được gọi,
+   - **run-time**: với `performance` giả, `observe()` phải được gọi **đúng 1 lần**.
+
+**Đột biến xác nhận:** xoá lời gọi ⇒ **2 test ĐỎ** (`CÓ gọi startApiProtoObserver()` và
+`xuất hiện ≥2 lần`). Đây là test đáng lẽ phải có từ W126.
+
+**Bài học ghi lại:** với mã chỉ-đo, phải kiểm **đường nối** (lời gọi), không chỉ kiểm thuật toán.
+Ba lần trước tôi sửa thuật toán (đồng hồ → `since` → observer) mà không lần nào kiểm việc nó
+có chạy.
