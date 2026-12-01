@@ -9,7 +9,7 @@
  * đúng 2 bệnh đang phải sửa: chốt ✅ oan (mất tin) và bù oan (LẶP CÂU).
  */
 
-import { readFileSync } from 'node:fs';
+import { readFileSync, existsSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -17,6 +17,11 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SRC = readFileSync(path.join(ROOT, 'scripts/pancake-send-lite.user.js'), 'utf8');
 
 /** Cắt nguyên văn một `function ten(...) { ... }` theo cân bằng ngoặc. */
+/** [W127] Các ca kiểm BẤT ĐỒNG BỘ — gom rồi await trước khi in kết quả.
+ *  (Không dùng `return` ở top-level module được; cũng không khai báo trong khối `{}`
+ *   vì `await` ở dưới nằm ngoài khối đó.) */
+const W127_PENDING = [];
+
 function extractFn(name) {
   const start = SRC.indexOf(`function ${name}(`);
   if (start < 0) throw new Error(`không tìm thấy hàm ${name} trong userscript`);
@@ -2115,12 +2120,53 @@ check('reset đầu lượt phải xoá CẢ HAI chỉ mục của danh sách g�
   check('[W126] có đếm extSuccess để phát hiện Ext hỏng', /extSuccess = \(sendDiag\.extSuccess \|\| 0\) \+ 1/.test(SRC), true);
   check('[W126] cảnh báo khi Ext có việc mà 0 tin', /Ext CÓ VIỆC nhưng gửi được 0 tin/.test(SRC), true);
 
+  // ── W127: doc_id — tên message phải KHỚP switch của extension 0.5.62 ─────
+  {
+    /* CA HỒI QUY: script từng gửi 'PRELOAD_DOC_IDS_CANDIDATE' (tên tự bịa) trong khi
+     * extension 0.5.62 có `case"PRELOAD_DOC_IDS"` ⇒ rơi vào default ⇒ chưa bao giờ nạp
+     * ⇒ mọi lô có `Ext: không gid`. Test đọc CODE THẬT của extension nếu có. */
+    const fn = extractFn('tryPreloadDocIdsViaExt');
+    check('[W127] gửi đúng tên PRELOAD_DOC_IDS (không phải tên tự bịa)',
+      /type: 'PRELOAD_DOC_IDS'/.test(fn), true);
+    check('[W127] KHÔNG còn gửi PRELOAD_DOC_IDS_CANDIDATE', /PRELOAD_DOC_IDS_CANDIDATE'/.test(fn), false);
+    check('[W127] payload có country (extension q.setItem("country", …))', /country/.test(fn), true);
+    check('[W127] không còn cờ chặn __botfakeTryPreloadDocIds__ (không ai bật ⇒ no-op)', /__botfakeTryPreloadDocIds__/.test(fn), false);
+    check('[W127] ensureDocIds có bước xin extension gửi lại bảng doc_id', /tryBridgeDocIdsFromExt/.test(extractFn('ensureDocIds')), true);
+
+    /* Đối chiếu với CHÍNH FILE extension nếu có trong repo (0.5.62_0). */
+    const bg = ['0.5.62_0/assets/background.js-EHsGnyIc.js', 'release/botfake-ext/0.5.62_0/assets/background.js-EHsGnyIc.js']
+      .find((f) => existsSync(f));
+    if (bg) {
+      const ext = readFileSync(bg, 'utf8');
+      check('[W127] extension THẬT có case PRELOAD_DOC_IDS', /case"PRELOAD_DOC_IDS"/.test(ext), true);
+    }
+    /* run-time: gửi thử với adapter giả, phải đúng type + có country */
+    const sent = [];
+    const adapter = { send: (msg) => { sent.push(msg); return Promise.resolve({ success: true }); } };
+    const win = { __ExtensionAdapter__: adapter, location: { hostname: 'pancake.vn' } };
+    const f = new Function('window', 'docIdReady', 'docIdStats', 'logLine',
+      fn + '\nreturn tryPreloadDocIdsViaExt;')(win, () => false, {}, () => {});
+    /* Kiểm run-time (bất đồng bộ) — không dùng `return` ở top-level của module. */
+    W127_PENDING.push(f('123').then(() => {
+      check('[W127] run-time: type gửi đi = PRELOAD_DOC_IDS', sent[0] && sent[0].type, 'PRELOAD_DOC_IDS');
+      check('[W127] run-time: country = vn với pancake.vn', sent[0] && sent[0].country, 'vn');
+      check('[W127] run-time: pageId là chuỗi', typeof (sent[0] && sent[0].pageId), 'string');
+    }));
+  }
+  // số "tin/phút" không được lấy TỔNG chat làm tử số
+  check('[W127] tin/phút tính trên số TỚI NƠI, không phải tổng chat',
+    /sumNow\.okTotal \/ Math\.max\(1, \(Date\.now\(\) - batchStats\.startedAt\)/.test(SRC), true);
+  check('[W127] blocked/server KHÔNG in khi mẫu < 8', /CHƯA ĐỦ MẪU \(n=/.test(SRC), true);
+  check('[W127] tách rõ lệnh đồng bộ (không qua fetch đếm)', /không qua fetch đếm/.test(SRC), true);
+
   // ── Không đụng đường gửi ─────────────────────────────────────────────────
   check('[W124] KHÔNG thêm lệnh gửi nào (không có fetch mới trong bộ đo)',
     /fetch\(/.test(extractFn('noteApiProtocol')), false);
   check('[W124] noteApiProtocol bọc try/catch (đo hỏng không được làm hỏng lượt gửi)',
     /catch \(e\) \{ \/\* đo không bao giờ được làm hỏng lượt gửi \*\/ \}/.test(extractFn('noteApiProtocol')), true);
 }
+
+await Promise.all(W127_PENDING.map((p) => p.catch((e) => { fails.push('[W127] ca bất đồng bộ ném lỗi: ' + e.message); })));
 
 if (fails.length) {
   console.log(`✗ ${fails.length}/${pass + fails.length} kịch bản THẤT BẠI:\n`);

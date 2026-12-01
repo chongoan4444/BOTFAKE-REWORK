@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BOTFAKE LITE (Wave 200 · Tab + Clipboard)
 // @namespace    salescript
-// @version      1.93.11-w200.126
+// @version      1.93.11-w200.127
 // @description  BOTFAKE — nền v1.91.72 Tab + Clipboard, điều phối Wave 200 cục bộ trong tab Pancake (4 làn chính + 2 làn bù song song).
 // @author       SALESCRIPT
 // @match        https://pancake.vn/*
@@ -62,7 +62,7 @@
   /* ============================ HẰNG SỐ ============================ */
 
   const PANEL_ID = 'ssb-root';          // ssb = SaleScript Bulk — không đụng pk-*/adj-*/pancake-* của script khác
-  const APP_VERSION = '1.93.11-W200.126'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
+  const APP_VERSION = '1.93.11-W200.127'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
   const STYLE_ID = 'ssb-style';
 
   const MAX_NAME_LIST = 12;             // số tên hiển thị khi xác nhận
@@ -7357,7 +7357,7 @@
     return result;
   }
 
-  /* ═══ [1.93.11-W200.126] TRẦN 6 KẾT NỐI CỦA HTTP/1.1 — ĐO ĐƯỢC, KHÔNG ĐOÁN ═══
+  /* ═══ [1.93.11-W200.127] TRẦN 6 KẾT NỐI CỦA HTTP/1.1 — ĐO ĐƯỢC, KHÔNG ĐOÁN ═══
    * Log + HAR ngày 2026-12-01 (5 file, 158 lệnh gửi) đo bằng Chrome DevTools HAR:
    *   file        ngày        n    giao thức   kết nối TCP   blocked p50   lệnh/s
    *   tinnhanthread 10-28     24   HTTP/2         1            2 ms        20,9
@@ -7397,7 +7397,7 @@
    * Lô 611 chat có **576 request `/messages`** ⇒ khi `noteApiProtocol()` hỏi
    * `getEntriesByType('resource')`, 576 request đó ĐÃ BỊ ĐẨY KHỎI buffer, chỉ còn
    * entry của JS/CSS/ảnh ⇒ regex `/messages` không khớp gì ⇒ `entry 0`, `chưa có mẫu`.
-   * Đó đúng là log 20:38 ngày 2026-12-01 (bản W200.126 đã sửa xong lỗi đồng hồ mà vẫn 0).
+   * Đó đúng là log 20:38 ngày 2026-12-01 (bản W200.127 đã sửa xong lỗi đồng hồ mà vẫn 0).
    *
    * `observe({ buffered: true })` nhận được MỌI entry kể từ lúc trang mở, không bị
    * giới hạn 250. Đây là nguồn duy nhất đáng tin cho lô lớn.
@@ -9082,7 +9082,8 @@
     BizInboxSearchResultListContainerQuery: 1,
     BizInboxSearchResultFacebookListQuery: 1,
   };
-  const docIdStats = { seenHtml: 0, htmlWithMap: 0, saved: 0, loadedFromLs: 0, viaExtOk: 0, viaExtEmpty: 0 };
+  const docIdStats = { seenHtml: 0, htmlWithMap: 0, saved: 0, loadedFromLs: 0, viaExtOk: 0, viaExtEmpty: 0,
+    viaExtBridge: 0 };
   const DOCID_NAMES = DOCID_KEEP;   // giữ tên cũ cho chỗ dùng bên dưới
 
   function docIdApi() {
@@ -9182,17 +9183,40 @@
       return harvestDocIdsFromHtml(t, 'response');
     } catch (e) { return 0; }
   }
-  /* CÁCH B — hỏi extension nạp hộ. DÙNG TÊN RIÊNG, MẶC ĐỊNH TẮT.
-   * Lý do không gửi thẳng 'PRELOAD_DOC_IDS': switch của extension 0.5.62 KHÔNG có case đó
-   * (đã grep 86 case), nên gửi thẳng là rỗng mà không biết. Tên riêng buộc ta phải ĐỌC kết quả
-   * và không bao giờ được coi "không trả lời" là "đã nạp". */
+  /* CÁCH B — hỏi extension nạp hộ `doc_id`. ĐÂY LÀ ĐƯỜNG DUY NHẤT CHẠY ĐƯỢC.
+   *
+   * ⚠️ [W127] SỬA LẠI MỘT KẾT LUẬN SAI CỦA CHÍNH TÔI (v1.93.9). Chú thích cũ ghi:
+   *     "switch của extension 0.5.62 KHÔNG có case PRELOAD_DOC_IDS (đã grep 86 case)"
+   *   SAI. Grep lại `0.5.62_0/assets/background.js` thấy NGUYÊN VĂN:
+   *     case"PRELOAD_DOC_IDS":{await Z();const{pageId:_,isBusiness:g}=r.data;
+   *                           O.preloadDocIds({pageId:_,isBusiness:g}),q.setItem("country",r.data.country);break}
+   *   Extension CÓ nhánh này. Nhưng script lại gửi tên tự bịa `PRELOAD_DOC_IDS_CANDIDATE`
+   *   ⇒ switch rơi vào `default` ⇒ **chưa bao giờ nạp doc_id** ⇒ BATCH_GET_GLOBAL_ID luôn
+   *   reject "Missing doc_id" ⇒ `Ext: không gid` ở MỌI lô (log 20:51: 55/55 ca).
+   *
+   * Ba điều kiện phải khớp thì extension mới chạy được:
+   *   ① đúng tên: `PRELOAD_DOC_IDS`
+   *   ② chạy trên NỀN business.facebook.com (extension chỉ nạp được resource_map ở đó)
+   *   ③ payload có `country` (extension `q.setItem("country", r.data.country)`)
+   * Thiếu bất kỳ điều nào thì `docIdReady()` vẫn false — nên LUÔN đọc lại kết quả,
+   * không bao giờ coi "đã gửi" là "đã nạp". */
   function tryPreloadDocIdsViaExt(pid) {
-    if (!window.__botfakeTryPreloadDocIds__) return Promise.resolve(false);
     const adapter = window.__ExtensionAdapter__;
     if (!adapter || typeof adapter.send !== 'function') return Promise.resolve(false);
     if (!pid) return Promise.resolve(false);
+    /* `country`: extension đọc từ hostname trang (pancake.vn ⇒ vn | pancake.ph ⇒ ph | …).
+     * Đây là giá trị nó tự lưu lại; gửi theo để không ghi đè thành rỗng. */
+    let country = 'vn';
+    try {
+      const host = String((window.location && window.location.hostname) || '');
+      if (/\.ph$/.test(host)) country = 'ph';
+      else if (/\.id$/.test(host)) country = 'id';
+      else if (/\.in$/.test(host)) country = 'in';
+      else if (/\.biz$/.test(host)) country = 'biz';
+      else if (/socialos\.vip$/.test(host)) country = 'vn';
+    } catch (eC) { /* ignore */ }
     return Promise.resolve()
-      .then(() => adapter.send({ type: 'PRELOAD_DOC_IDS_CANDIDATE', pageId: String(pid), isBusiness: false }, { timeout: 6000 }))
+      .then(() => adapter.send({ type: 'PRELOAD_DOC_IDS', pageId: String(pid), isBusiness: false, country }, { timeout: 6000 }))
       .then((res) => {
         const ok = docIdReady();
         if (ok) {
@@ -9208,9 +9232,39 @@
       })
       .catch(() => { docIdStats.viaExtEmpty++; return false; });
   }
+  /* [W127] NẠP doc_id — theo đúng thứ tự có thật, không theo thứ tự tôi tưởng.
+   *
+   * ⚠️ LỖI GỐC CỦA v1.93.9: doc_id của extension nằm trong **localStorage của extension**
+   * (`chrome-extension://<id>`), KHÔNG nằm trong localStorage của `pancake.vn`.
+   * Bước "① đọc `localStorage.getItem('GraphQLDocId_docIdsMap')`" ở đây đọc localStorage
+   * của TRANG ⇒ **không bao giờ thấy gì**, nên nó chỉ là bước trang trí.
+   * Đường duy nhất thật sự có tác dụng: nhờ extension tự nạp (`PRELOAD_DOC_IDS`).
+   */
+  /** Cầu nối: xin extension GỬI LẠI bảng doc_id nó đã nạp. Đường chỉ ĐỌC.
+   *  Không có trong switch của 0.5.62 ⇒ trả về 0 (không lỗi) và ta dựa vào PRELOAD.
+   *  Có ở bản extension mới hơn ⇒ nạp được ngay, không cần đoán. */
+  function tryBridgeDocIdsFromExt() {
+    const adapter = window.__ExtensionAdapter__;
+    if (!adapter || typeof adapter.send !== 'function') return Promise.resolve(0);
+    return Promise.resolve()
+      .then(() => adapter.send({ type: 'GET_DOC_IDS' }, { timeout: 3000 }))
+      .then((res) => {
+        const map = (res && res.success && res.data && (res.data.docIds || res.data.map)) || null;
+        const api = docIdApi();
+        if (!map || !api || typeof map !== 'object') return 0;
+        let n = 0;
+        Object.keys(map).forEach((k) => {
+          const v = map[k] && (map[k].value || map[k]);
+          if (v && DOCID_KEEP[k]) { try { api.set(k, String(v)); n++; } catch (e) { /* ignore */ } }
+        });
+        if (n) docIdStats.viaExtBridge = (docIdStats.viaExtBridge || 0) + n;
+        return n;
+      })
+      .catch(() => 0);
+  }
   async function ensureDocIds(pid) {
     if (docIdReady()) return true;
-    // ① localStorage do extension giữ (đọc thẳng, không đụng gì)
+    /* (a) localStorage của extension (nếu bản extension mới ghi ở đây và ta đọc được) */
     try {
       const raw = window.localStorage && window.localStorage.getItem('GraphQLDocId_docIdsMap');
       if (raw) {
@@ -9225,7 +9279,9 @@
       }
     } catch (e) { /* ignore */ }
     if (docIdReady()) return true;
-    // ② hỏi extension (mặc định tắt)
+    /* (b) xin extension gửi lại bảng nó đã có (chỉ đọc, rẻ) */
+    try { if (await tryBridgeDocIdsFromExt()) { if (docIdReady()) return true; } } catch (e) { /* ignore */ }
+    /* (c) nhờ extension TỰ NẠP — đường duy nhất chạy được trên 0.5.62 */
     return tryPreloadDocIdsViaExt(pid);
   }
 
@@ -10543,10 +10599,19 @@
             if (bp) logLine('🔎 nextHopProtocol đo được: ' + bp
               + ((C.byProto || {})['(rỗng)'] ? ' ← có entry RỖNG nghĩa là không đọc được giao thức' : ''));
           } catch (eBp) { /* ignore */ }
+          /* [W127] ĐỪNG in `blocked`/`server` như số đại diện khi chỉ có 1 mẫu.
+           * Log 20:51 in "blocked TB/max 3/3ms · server TB 1120ms" từ ĐÚNG 1 entry —
+           * đọc dễ tưởng "hết chặn, server chậm 1,1 s". Nay dưới 8 mẫu thì ghi rõ n=1.
+           * (`nP` = số mẫu h2+h11; `API_PROTO_MIN_SAMPLES` = 8, cùng ngưỡng với applyApiProtoCap.) */
           logLine('🔌 GIAO THỨC: ' + (nP ? ('h2 ' + C.h2 + ' · http/1.1 ' + C.h11) : ('CHƯA ĐO ĐƯỢC (entry ' + (C.seen || 0) + ')'))
             + (C.unknown ? (' · không rõ ' + C.unknown) : '')
-            + ' · blocked TB/max ' + Math.round(C.blockedMsTotal / Math.max(1, C.blockedN)) + '/' + C.blockedMax + 'ms'
-            + ' · server TB ' + Math.round(C.waitMsTotal / Math.max(1, C.waitN)) + 'ms'
+            /* [W127] Dưới 8 mẫu thì KHÔNG in số như thể đại diện. Log 20:51 in
+             * "blocked TB/max 3/3ms · server TB 1120ms" từ ĐÚNG 1 entry ⇒ dễ đọc thành
+             * "hết chặn, server chậm 1,1 s". Thực tế: chưa đủ để nói gì. */
+            + (nP >= HTTP1_MAX_CONNECTIONS + 2
+              ? (' · blocked TB/max ' + Math.round(C.blockedMsTotal / Math.max(1, C.blockedN)) + '/' + C.blockedMax + 'ms'
+                 + ' · server TB ' + Math.round(C.waitMsTotal / Math.max(1, C.waitN)) + 'ms (n=' + nP + ')')
+              : ' · blocked/server: CHƯA ĐỦ MẪU (n=' + (C.blockedN || 0) + ', cần ≥' + (HTTP1_MAX_CONNECTIONS + 2) + ')')
             + ' · làn API ' + (typeof apiSendLane.getLimit === 'function' ? apiSendLane.getLimit() : API_SEND_PARALLEL)
             + (C.cappedAt ? (' (kẹp ' + C.cappedAt + ')') : '')
             /* [W126] KHÔNG in "trần 6" như một sự thật đã kiểm. Chỉ in khi ĐÃ ĐO được
@@ -10554,6 +10619,10 @@
             + (nP ? (' · trần h1.1 ' + HTTP1_MAX_CONNECTIONS) : ' · trần h1.1: CHƯA KIỂM'));
         } catch (eG) { /* ignore */ }
         logLine('🌐 API NỀN: queued(nền)/started(nền+đồng bộ)/fetch ' + sendDiag.apiQueued + '/' + sendDiag.apiStarted + '/' + sendDiag.apiFetchAttempts
+          /* [W127] `started` đếm CẢ đường đồng bộ (`sendViaApi`) lẫn đường nền; `fetch` chỉ đếm
+           * đường nền. Log 20:51 in "started 55 · fetch 0 · HTTP status [không có]" ⇒ đọc như
+           * "55 lệnh không có phản hồi", thực tế là 55 lệnh đi đường đồng bộ (không qua fetch). */
+          + ' · đồng bộ ' + Math.max(0, sendDiag.apiStarted - sendDiag.apiFetchAttempts) + ' lệnh (không qua fetch đếm)'
           + ' · OK/rejected/không rõ ' + sendDiag.apiSuccess + '/' + sendDiag.apiRejected + '/' + sendDiag.apiUnknown
           + ' · HTTP status [' + apiStatuses + '] · 429/retry ' + sendDiag.api429 + '/' + sendDiag.api429Retries
           + ' · fallback ' + sendDiag.apiFallback + ' · cứu thiếu globalId ' + sendDiag.apiNoGidFallback
@@ -10575,6 +10644,11 @@
           + ' · Ext chưa rõ ' + gidStats.extUnknown
           + ' · lần dò chưa ra ' + gidStats.unknown
           + ' · batch nạp ' + gidStats.batchMappings + '/' + gidStats.batchReturned + ' mapping (lỗi ' + gidStats.batchFail + ')'
+          /* [W127] DOC_ID — số quyết định Ext sống hay chết. `CHƯA ĐỦ` ⇒ extension reject
+           * "Missing doc_id" cho MỌI lệnh BATCH/dò-lẻ ⇒ Ext = 0 không phải do mạng/làn. */
+          + ' · doc_id ' + (docIdReady() ? 'ĐỦ' : 'CHƯA ĐỦ (Ext/batch sẽ chết)')
+          + ' (nạp: ls ' + docIdStats.loadedFromLs + ' · cầu nối ' + (docIdStats.viaExtBridge || 0)
+          + ' · extension ' + docIdStats.viaExtOk + '/' + (docIdStats.viaExtOk + docIdStats.viaExtEmpty) + ')'
           + ' · Ext trả không có gid ' + gidStats.extRespondedNoGid
           + ' · Ext p90 ' + (extLatP90() || 0) + 'ms → timeout ' + extTimeoutMs() + 'ms'
           + ' · ACK p50/p90 ' + (sockAckP50() || 0) + '/' + sockAckP90() + 'ms → ngưỡng nhanh ' + fastAckMs() + 'ms'
@@ -13491,8 +13565,14 @@
            * Date.now() tại lúc IN (sau khi đuôi đã chạy một phần), không lấy dispatchEndedAt.
            * Hai dòng nói hai số khác nhau về cùng một việc ⇒ không dùng để nghiệm thu được. */
           ? ' ⏱ Đã phát lệnh xong trong ' + ((((batchStats.dispatchEndedAt || Date.now()) - batchStats.startedAt) / 1000).toFixed(0)) + 's — tốc độ chốt xem ở dòng TỔNG HỢP cuối cùng.'
+          /* [W127] SỬA SỐ THỔI PHỒNG. Bản cũ lấy `totalAll` (TỔNG chat, kể cả ca ❌/⚠) chia cho
+           * thời gian ⇒ log 20:51 in "934 tin/phút" trong khi chỉ **222 tin** thật sự tới nơi
+           * trên 325 chat ⇒ thổi 1,46×. Nay chỉ tính trên số ĐÃ XÁC NHẬN THÀNH CÔNG và nói rõ
+           * mẫu số là gì. */
           : ' ⏱ Tổng thời gian: ' + (((Date.now() - batchStats.startedAt) / 60000).toFixed(1)) + ' phút'
-            + ' (trung bình ' + (totalAll / Math.max(1, (Date.now() - batchStats.startedAt) / 1000) * 60).toFixed(0) + ' tin/phút).'));
+            + ' — ' + sumNow.okTotal + ' tin TỚI NƠI / ' + totalAll + ' chat = '
+            + (sumNow.okTotal / Math.max(1, (Date.now() - batchStats.startedAt) / 1000) * 60).toFixed(0) + ' tin/phút'
+            + ' (phát ' + (totalAll / Math.max(1, (Date.now() - batchStats.startedAt) / 1000) * 60).toFixed(0) + ' lệnh/phút).'));
     }
     updateBatchSummaryUI();
     render();

@@ -642,3 +642,63 @@ và cảnh báo trên dòng `🌊 WAVE`: `⛔ Ext CÓ VIỆC nhưng gửi đư�
 | `🔎 nextHopProtocol đo được` | `h2×N` hoặc `http/1.1×N` — **không** `(rỗng)×N` |
 | `entry` ở dòng API NỀN | **≈ số request `/messages`** (lô 611 ⇒ ~576), không phải 0 |
 | `làn API` | 6 (nếu h1.1 trội) hoặc 96 (nếu h2 trội) — **không** in trần khi chưa đo |
+
+### 9.10 W200.127 — GỐC CỦA MỌI "Ext: không gid": script gửi SAI TÊN message
+
+Extension Pancake **đang bật bình thường** (Pancake v2 0.5.62, ảnh người dùng gửi). Vậy mà log nào
+cũng có `🧩 [doc_id] batch rỗng — THIẾU doc_id ⇒ extension reject "Missing doc_id"`.
+
+**Nguyên nhân: một kết luận SAI của chính tôi ở v1.93.9, ghi thẳng vào chú thích mã.**
+
+Chú thích cũ (đã xoá):
+
+> *"Lý do không gửi thẳng `PRELOAD_DOC_IDS`: switch của extension 0.5.62 KHÔNG có case đó
+> (đã grep 86 case), nên gửi thẳng là rỗng mà không biết."*
+
+Grep lại `0.5.62_0/assets/background.js-EHsGnyIc.js`, **nguyên văn**:
+
+```js
+case"PRELOAD_DOC_IDS":{await Z();const{pageId:_,isBusiness:g}=r.data;
+  O.preloadDocIds({pageId:_,isBusiness:g}),q.setItem("country",r.data.country);break}
+```
+
+**Extension CÓ nhánh này.** Nhưng script lại gửi tên tự bịa `PRELOAD_DOC_IDS_CANDIDATE`
+⇒ switch rơi vào `default` ⇒ **chưa bao giờ nạp doc_id** ⇒ `BATCH_GET_GLOBAL_ID` luôn reject
+`Missing doc_id` ⇒ `Ext: không gid` ở **mọi lô** (log 20:51: **55/55 ca**).
+
+Ba lỗi chồng nhau, cả ba đều làm đường Ext chết:
+
+| # | lỗi | hậu quả |
+|---|---|---|
+| ① | gửi `PRELOAD_DOC_IDS_CANDIDATE` (tên bịa) | extension rơi `default`, không nạp |
+| ② | `if (!window.__botfakeTryPreloadDocIds__) return false` — cờ này **không ai gán** | hàm thành no-op, kể cả tên đúng cũng không gửi |
+| ③ | bước "đọc `localStorage['GraphQLDocId_docIdsMap']`" đọc localStorage của **pancake.vn**, nhưng doc_id nằm trong localStorage của **extension** (origin `chrome-extension://`) | bước này không bao giờ thấy gì, chỉ là trang trí |
+
+**Đã sửa:**
+
+1. Gửi đúng `type: 'PRELOAD_DOC_IDS'`, kèm `pageId` + `isBusiness` + `country`
+   (extension `q.setItem("country", r.data.country)` ⇒ thiếu thì nó ghi rỗng).
+2. Bỏ hẳn cờ `__botfakeTryPreloadDocIds__`.
+3. Thêm `tryBridgeDocIdsFromExt()` — xin extension gửi lại bảng doc_id nó đã có
+   (`GET_DOC_IDS`; 0.5.62 chưa có case này ⇒ trả 0, không lỗi; bản mới hơn thì ăn ngay).
+4. Dòng `🧭` in thêm: **`doc_id ĐỦ` / `doc_id CHƯA ĐỦ (Ext/batch sẽ chết)`** kèm nguồn nạp
+   (`ls`, `cầu nối`, `extension ok/tổng`).
+
+Đây là **đường chỉ ĐỌC** — không gửi tin, không thể sinh tin trùng.
+
+**Kèm 3 sửa số liệu báo cáo sai (log 20:51):**
+
+| dòng | sai | nay |
+|---|---|---|
+| `🏁 … 934 tin/phút` | lấy **tổng 325 chat** ÷ thời gian, trong khi chỉ 222 tin tới nơi ⇒ **thổi 1,46×** | in `222 tin TỚI NƠI / 325 chat`, tách khỏi `lệnh/phút` |
+| `🔌 GIAO THỨC: blocked TB/max 3/3ms · server TB 1120ms` | in từ **đúng 1 mẫu** | dưới 8 mẫu ⇒ `CHƯA ĐỦ MẪU (n=1, cần ≥8)` |
+| `🌐 API NỀN: started 55 · fetch 0 · HTTP status [không có]` | đọc như "55 lệnh không phản hồi" | thêm `đồng bộ 55 lệnh (không qua fetch đếm)` |
+
+**Nghiệm thu lô sau — chỉ cần đọc 1 chỗ:** dòng `🧭 Chẩn đoán globalId` phải có
+**`doc_id ĐỦ`**. Nếu vẫn `CHƯA ĐỦ` thì extension không nhận được lệnh (xem
+`nạp: extension 0/1`) — lúc đó mới là lỗi phía extension. Khi `doc_id ĐỦ`:
+
+- `batch nạp N/N mapping` phải > 0 ⇒ Ext có `global_id` hàng loạt cho cả page;
+- `Ext: không gid` phải biến mất ⇒ các ca trước đây ❌ 55 sẽ đi Socket ngay,
+  không phải chờ 19 s;
+- `🚫 lần chặn ngoài 24h` vẫn còn (đó là khách thật sự ngoài cửa sổ) — đừng nhầm với lỗi.
