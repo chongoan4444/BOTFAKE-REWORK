@@ -150,3 +150,57 @@ là **~45 tin/s**. **Nhưng tôi chưa có một HAR nào chứng minh điều �
 3. **Thử `business.facebook.com/messaging/send/` ở chế độ 1 tin, có kiểm chứng**: chỉ khi
    `global_user_id` là fbid thật và tab đã đăng nhập FB. Đo `wait` + tỉ lệ thành công trên **≥ 20
    lệnh**. Nếu < 95 % thành công thì **bỏ**, không đưa vào đường gửi chính.
+
+---
+
+## 8. Đối soát thêm: OpenAPI của **Botcake Public API v1** (`document (1).yaml`)
+
+File: OpenAPI 3.1.0, `servers: https://botcake.io/api/public_api/v1`, **98 operation** / **26 path gốc**.
+Đây là **API công khai của Pancake/Botcake** — khác hẳn `pancake.vn/api/v1` mà script đang gọi.
+
+### 8.1 Có gì đáng giá
+
+| thứ | chi tiết | ý nghĩa với bài toán tốc độ |
+|---|---|---|
+| **`POST /pages/{page_id}/broadcasts`** + **`/{id}/send`** | tạo **DRAFT** rồi gửi **1 lần cho cả tệp**: `audience.target=customers` (lọc theo tag) hoặc `custom_audiences`, `max_recipients`, `scheduled_at` | **Đây là "gửi hàng loạt" mà tôi từng nói KHÔNG tồn tại.** Một request → N người ⇒ **không còn 1 request = 1 tin** |
+| `POST /pages/{page_id}/broadcasts/estimate` | đếm trước số người sẽ nhận, **không gửi gì** | kiểm chứng được quy mô trước khi gửi |
+| `GET /broadcasts/{id}` · `/errors` · `/statistic` | thống kê giao + **lý do từng ca thất bại** | thay cho việc tự đoán `1545041` |
+| `POST /flows` (`create_flow`, `send_method`) | nội dung 1 block, tối đa **10 card**, nút, quick_reply **13** | nội dung soạn 1 lần, dùng cho cả tệp |
+| `POST /flows/send_flow` | `{psid, flow_id, payload}` — gửi **từng người** | vẫn 1 request/người, nhưng nội dung lấy từ flow |
+| `POST /marketing_messages/audiences/upload` | `contacts[]` tối đa **500/lần** (phone/email/city…) | nạp tệp khách từ ngoài vào audience |
+| `POST /marketing_messages/send_marketing_content` | `{marketing_message_id, message, psid\|subscription_token}` — **DEPRECATED** | vẫn là **1 người/lần** |
+
+### 8.2 Cái giá — phải nói rõ, không bán số đẹp
+
+1. **Chỉ có `marketing_message`** (spec ghi: *"Only marketing_message is available now (Messenger
+   marketing messages, **outside the 24h window**, billed per delivery)"*). `standard` /
+   `message_tag` / `utility_message` có trong enum nhưng **chưa dùng được**.
+2. **Tính tiền theo mỗi lần giao.** Broadcast = quảng cáo trả tiền, cần `campaign_id` +
+   `ad_account_id` (`marketing_setup` để kiểm tra đã đủ điều kiện chưa).
+3. **Giới hạn 1 marketing message / người / 12 giờ** (broadcast **bỏ qua** người vừa nhận trong
+   12 h; sequence step thì **không** bỏ qua). ⇒ Không thể "gửi 3 tin liên tiếp" cho cùng 1 người.
+4. **Nội dung không được cá nhân hoá theo từng chat** ở đường broadcast: nội dung là **flow dùng
+   chung**, chỉ biến `{{...}}` trong nút URL/coupon. Muốn mỗi chat một câu khác nhau thì phải quay
+   lại `send_flow` (1 người/lần) — tức lại dính trần.
+5. **Broadcast không "gửi ngay lập tức từng cái"**: nó tạo DRAFT → `send_broadcast` → trạng thái
+   `SCHEDULED|IN_PROGRESS` → phải `get_broadcast` để theo dõi. Đây là **hàng đợi của Meta**, không
+   phải script điều khiển được nhịp.
+
+### 8.3 Kết luận về file này
+
+- **Có**, đây là thứ hay nhất trong cả 4 lượt: nó chứng minh **"1 request = 1 tin" chỉ đúng với
+  `pancake.vn/api/v1`**, không đúng với toàn hệ sinh thái. `broadcast` phá được giới hạn đó.
+- **Nhưng** nó **không** cho tốc độ "gửi 1 000 tin trong 2 phút" theo nghĩa script tự bấm: nhịp do
+  Meta quyết, và **mỗi tin là một khoản tiền**. Nó đổi bài toán từ *"tối ưu HTTP"* sang
+  *"trả tiền để Meta gửi"*.
+- Với **1 000 khách khác nhau, nội dung giống nhau, được phép trả tiền**: đây là đường **duy nhất
+  không dính trần 6 kết nối** mà vẫn là HTTP.
+- Với **nội dung riêng từng chat**: vẫn phải `send_flow` 1 người/lần ⇒ quay lại `docs/HTTP1-TOC-DO.md`
+  (trần `6 ÷ wait`) hoặc kênh Socket.
+
+### 8.4 Chưa kiểm chứng được (nên đừng tin vội)
+
+- Spec **không ghi tốc độ**. Không có HAR, không có log nào trong repo chạy đường broadcast ⇒
+  **tôi không có số đo** cho đường này. Mọi con số "nhanh bao nhiêu" cho broadcast đều là **giả thuyết**.
+- Cần kiểm tra thực tế: `marketing_setup` có `ready_to_send = true` không (cần ad account + có
+  subscriber token), và `estimate_recipients` trả về bao nhiêu trên tệp thật của anh.
