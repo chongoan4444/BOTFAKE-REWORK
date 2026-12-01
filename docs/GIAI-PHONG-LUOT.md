@@ -753,3 +753,14 @@ khoảng trống kiến thức — tôi đã sửa đúng thuật toán nhưng k
 **Bài học ghi lại:** với mã chỉ-đo, phải kiểm **đường nối** (lời gọi), không chỉ kiểm thuật toán.
 Ba lần trước tôi sửa thuật toán (đồng hồ → `since` → observer) mà không lần nào kiểm việc nó
 có chạy.
+
+**HAR rất lớn (tới 300 MB):** `har-slim` đọc theo **luồng 4 MB**, xử lý từng entry rồi ghi
+ngay ⇒ RAM gần như cố định. Đo trên file giả lập **147 MB / 200 000 entry**:
+
+```
+199 964 entry đọc được · 199 964 giữ lại
+RAM đỉnh: 142 MB · thời gian: 2,7 s
+```
+
+Bản đầu (readFileSync cả file + giữ mọi entry) sẽ hết RAM ở cỡ này. Hai lỗi đã sửa khi test:
+`Math.max(...arr)` **tràn stack** khi mảng > ~100 000 phần tử ⇒ dùng vòng lặp `maxOf()`.
