@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BOTFAKE LITE (Wave 200 · Tab + Clipboard)
 // @namespace    salescript
-// @version      1.93.11-w200.122
+// @version      1.93.11-w200.124
 // @description  BOTFAKE — nền v1.91.72 Tab + Clipboard, điều phối Wave 200 cục bộ trong tab Pancake (4 làn chính + 2 làn bù song song).
 // @author       SALESCRIPT
 // @match        https://pancake.vn/*
@@ -62,7 +62,7 @@
   /* ============================ HẰNG SỐ ============================ */
 
   const PANEL_ID = 'ssb-root';          // ssb = SaleScript Bulk — không đụng pk-*/adj-*/pancake-* của script khác
-  const APP_VERSION = '1.93.11-W200.122'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
+  const APP_VERSION = '1.93.11-W200.124'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
   const STYLE_ID = 'ssb-style';
 
   const MAX_NAME_LIST = 12;             // số tên hiển thị khi xác nhận
@@ -3490,6 +3490,9 @@
             sendDiag.apiFetchMsMax = Math.max(sendDiag.apiFetchMsMax, fetchMs);
             const ar = sendDiag.apiFetchSamples;
             if (Array.isArray(ar)) { ar.push(fetchMs); if (ar.length > 64) ar.shift(); } // [v1.92.10] chống văng cả làn
+            /* [W124] Đo giao thức + `blocked` thật của request vừa xong (Resource Timing).
+             * Không await, không chặn đường gửi — chỉ đọc số. */
+            noteApiProtocol();
           }
         }
       };
@@ -7336,6 +7339,98 @@
     return result;
   }
 
+  /* ═══ [1.93.11-W200.124] TRẦN 6 KẾT NỐI CỦA HTTP/1.1 — ĐO ĐƯỢC, KHÔNG ĐOÁN ═══
+   * Log + HAR ngày 2026-12-01 (5 file, 158 lệnh gửi) đo bằng Chrome DevTools HAR:
+   *   file        ngày        n    giao thức   kết nối TCP   blocked p50   lệnh/s
+   *   tinnhanthread 10-28     24   HTTP/2         1            2 ms        20,9
+   *   send50      12-01 11:21   4   HTTP/1.1       4            5 ms       800
+   *   send400     12-01 10:40 143   HTTP/1.1       6       16 875 ms         5,5
+   *   send           11-24    51   HTTP/1.1       9       16 675 ms         5,9
+   * Dấu hiệu giao thức (HAR không ghi `httpVersion`): header `Connection` /
+   * `Transfer-Encoding` bị CẤM trong HTTP/2 ⇒ có mặt = HTTP/1.1, vắng cả hai = HTTP/2.
+   * IP `203.205.11.134` xuất hiện ở CẢ hai (10-17 h2, 12-01 h1.1) ⇒ cùng server,
+   * khác giao thức ⇒ KHÔNG phải Pancake hạ cấp máy chủ, mà là edge trả h1.1.
+   *
+   * HỆ QUẢ: `blocked ≈ (số làn ÷ 6) × wait` với wait p50 1 013 ms.
+   *   96 làn ÷ 6 = 16 lượt × 1 013 ms ≈ 16 200 ms ⇒ đúng `blocked` đo được 16 875 ms.
+   * Tăng làn trên 6 KHÔNG tăng thông lượng khi đi HTTP/1.1 — chỉ tăng blocked.
+   *
+   * NAY: đo giao thức THẬT của request vừa xong bằng `nextHopProtocol` (Resource Timing
+   * — thứ HAR thiếu) và kẹp làn cho đúng:
+   *   • thấy 'h2'/'h3'  ⇒ làn trần = API_SEND_PARALLEL (96), như cũ
+   *   • chỉ thấy h1.1   ⇒ làn trần = 6 (số kết nối/cùng host của Chrome)
+   *   • chưa biết       ⇒ giữ 96 (không bóp oan khi mới bật)
+   * Đây là ĐIỀU TIẾT, không phải đường gửi mới: không thêm lệnh gửi nào, không đổi
+   * thứ tự kênh, không đổi phán quyết ✅/❌/⚠ của bất kỳ chat nào. */
+  const HTTP1_MAX_CONNECTIONS = 6;   // trần kết nối/cùng host của Chrome cho HTTP/1.1
+  const apiProtoCtl = {
+    h2: 0, h11: 0, unknown: 0,     // số mẫu theo giao thức
+    blockedMsTotal: 0, blockedN: 0, blockedMax: 0, // thời gian XẾP HÀNG (requestStart − startTime)
+    waitMsTotal: 0, waitN: 0,      // thời gian SERVER xử lý (responseStart − requestStart)
+    cappedAt: 0,                   // 0 = chưa kẹp; >0 = làn trần đã bị kẹp xuống mức này
+    lastChangeAt: 0,
+  };
+  /** Đọc giao thức + thời gian xếp hàng của request VỪA xong, từ Resource Timing.
+   *  `nextHopProtocol` là nguồn DUY NHẤT cho biết h2 hay http/1.1 — HAR của Chrome
+   *  không ghi `httpVersion`. Nếu trình duyệt không hỗ trợ thì im lặng bỏ qua (không
+   *  được làm hỏng lượt gửi). */
+  function noteApiProtocol() {
+    try {
+      if (typeof performance === 'undefined' || typeof performance.getEntriesByType !== 'function') return;
+      const list = performance.getEntriesByType('resource');
+      /* Chỉ xét entry MỚI: entry cuối cùng có `responseEnd` trong 3 s qua. Đếm mỗi entry
+       * đúng một lần bằng `_bfSeen` để không thổi phồng số mẫu khi hàm chạy nhiều lần. */
+      const now = Date.now();
+      for (let i = list.length - 1; i >= 0 && i >= list.length - 80; i--) {
+        const en = list[i];
+        if (!en || en._bfSeen) continue;
+        if (!/\/messages(\?|$)/.test(en.name || '')) continue;
+        if (now - (en.responseEnd || 0) > 3000) continue;
+        try { en._bfSeen = 1; } catch (e0) { /* ignore */ }
+        const proto = String(en.nextHopProtocol || '');
+        if (proto === 'h2' || proto === 'h3') apiProtoCtl.h2++;
+        else if (proto === 'http/1.1' || proto === 'http/1.0') apiProtoCtl.h11++;
+        else apiProtoCtl.unknown++;
+        /* startTime → requestStart = xếp hàng chờ kết nối (đúng `blocked` của HAR).
+         * requestStart → responseStart = server xử lý (đúng `wait` của HAR).
+         * Đo được cả hai thì mới phân biệt được "máy tự chờ" và "server chậm". */
+        if (en.requestStart > 0 && en.startTime > 0) {
+          const blocked = Math.max(0, Math.round(en.requestStart - en.startTime));
+          apiProtoCtl.blockedMsTotal += blocked;
+          apiProtoCtl.blockedN++;
+          if (blocked > apiProtoCtl.blockedMax) apiProtoCtl.blockedMax = blocked;
+        }
+        if (en.responseStart > 0 && en.requestStart > 0) {
+          apiProtoCtl.waitMsTotal += Math.max(0, Math.round(en.responseStart - en.requestStart));
+          apiProtoCtl.waitN++;
+        }
+      }
+      applyApiProtoCap();
+    } catch (e) { /* đo không bao giờ được làm hỏng lượt gửi */ }
+  }
+  /** Kẹp làn API theo giao thức ĐÃ ĐO. Chỉ đổi khi thật sự cần (tránh setLimit liên tục). */
+  function applyApiProtoCap() {
+    try {
+      if (typeof apiSendLane === 'undefined' || !apiSendLane || typeof apiSendLane.setLimit !== 'function') return;
+      const C = apiProtoCtl;
+      if (C.h2 + C.h11 < 8) return;              // chưa đủ mẫu ⇒ KHÔNG kết luận (giữ 96)
+      const wantH11 = C.h11 > C.h2;              // đa số là h1.1 ⇒ phải kẹp
+      const cap = wantH11 ? HTTP1_MAX_CONNECTIONS : API_SEND_PARALLEL;
+      if (cap === C.cappedAt) return;            // đã ở đúng mức
+      C.cappedAt = cap;
+      C.lastChangeAt = Date.now();
+      apiSendLane.setLimit(cap);
+      try {
+        logLine(wantH11
+          ? ('⛔ Giao thức HTTP/1.1 (' + C.h11 + '/' + (C.h11 + C.h2) + ' mẫu) — kẹp làn API '
+             + API_SEND_PARALLEL + ' → ' + cap + '. Lý do: Chrome chỉ mở ' + HTTP1_MAX_CONNECTIONS
+             + ' kết nối/cùng host ⇒ làn lớn hơn chỉ xếp hàng (blocked TB '
+             + Math.round(C.blockedMsTotal / Math.max(1, C.blockedN)) + 'ms).')
+          : ('✅ Giao thức HTTP/2 (' + C.h2 + '/' + (C.h11 + C.h2) + ' mẫu) — mở làn API về '
+             + cap + '. HTTP/2 dùng chung 1 kết nối nên làn lớn KHÔNG bị xếp hàng.'));
+      } catch (eL) { /* ignore */ }
+    } catch (e) { /* ignore */ }
+  }
   const apiSendLane = makeLane(API_SEND_PARALLEL);
   const ctxFetchLane = makeAdaptiveLane(CTX_FETCH_INITIAL, CTX_FETCH_MIN, CTX_FETCH_MAX);
   const photoUploadLane = makeLane(PHOTO_UPLOAD_PARALLEL);
@@ -10285,6 +10380,25 @@
           + ' · muộn-không-payload ' + (sendDiag.sockLateNoack || 0)
           + ' · lỗi xử lý muộn ' + (sendDiag.sockLateAckErr || 0)
           + ' · p90/p95 ' + sockAckP90() + '/' + (sockAckP95() || 0) + 'ms (' + ackLatRing.length + ' mẫu)');
+        /* [W124] DÒNG NGHIỆM THU GIAO THỨC — đây là dòng để lần chạy sau biết chắc
+         * edge đang trả h2 hay http/1.1 mà không cần bật DevTools hay lấy HAR.
+         * Đọc đúng:
+         *   `blocked TB` là thời gian XẾP HÀNG (requestStart − startTime), đúng trường
+         *   `blocked` của HAR. `server TB` là thời gian server xử lý.
+         *   Bản 1.93.11 không có số nào trong hai số này ⇒ mọi kết luận về tốc độ phải
+         *   suy từ HAR. Nay đo ngay trong script.
+         *   `kẹp làn` = 0 nghĩa là CHƯA kẹp (chưa đủ 8 mẫu, hoặc đang h2). */
+        try {
+          const C = apiProtoCtl;
+          const nP = C.h2 + C.h11;
+          logLine('🔌 GIAO THỨC: ' + (nP ? ('h2 ' + C.h2 + ' · http/1.1 ' + C.h11) : 'chưa có mẫu')
+            + (C.unknown ? (' · không rõ ' + C.unknown) : '')
+            + ' · blocked TB/max ' + Math.round(C.blockedMsTotal / Math.max(1, C.blockedN)) + '/' + C.blockedMax + 'ms'
+            + ' · server TB ' + Math.round(C.waitMsTotal / Math.max(1, C.waitN)) + 'ms'
+            + ' · làn API ' + (typeof apiSendLane.getLimit === 'function' ? apiSendLane.getLimit() : API_SEND_PARALLEL)
+            + (C.cappedAt ? (' (kẹp ' + C.cappedAt + ')') : '')
+            + ' · trần h1.1 ' + HTTP1_MAX_CONNECTIONS);
+        } catch (eG) { /* ignore */ }
         logLine('🌐 API NỀN: queued(nền)/started(nền+đồng bộ)/fetch ' + sendDiag.apiQueued + '/' + sendDiag.apiStarted + '/' + sendDiag.apiFetchAttempts
           + ' · OK/rejected/không rõ ' + sendDiag.apiSuccess + '/' + sendDiag.apiRejected + '/' + sendDiag.apiUnknown
           + ' · HTTP status [' + apiStatuses + '] · 429/retry ' + sendDiag.api429 + '/' + sendDiag.api429Retries

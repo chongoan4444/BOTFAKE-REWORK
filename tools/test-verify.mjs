@@ -1810,6 +1810,82 @@ check('noteManualResend chống trùng bằng Set, không quét mảng',
 check('reset đầu lượt phải xoá CẢ HAI chỉ mục của danh sách gửi tay',
   /manualResendIds\.clear\(\); manualResendById\.clear\(\);/.test(stripComments(SRC)), true);
 
+
+/* ═════════════ [1.93.11-W200.124] TRẦN 6 KẾT NỐI HTTP/1.1 — ĐO BẰNG nextHopProtocol ═════════════
+ * Số đo từ 5 HAR ngày 2026-12-01 + log, xem chú thích ở `HTTP1_MAX_CONNECTIONS`:
+ *   tinnhanthread (10-28) 24 lệnh · HTTP/2   · 1 kết nối · blocked 2 ms      · 20,9 lệnh/s
+ *   send50       (12-01)  4 lệnh · HTTP/1.1 · 4 kết nối · blocked 5 ms
+ *   send400      (12-01) 143 lệnh· HTTP/1.1 · 6 kết nối · blocked 16 875 ms ·  5,5 lệnh/s
+ *   send         (11-24) 51 lệnh · HTTP/1.1 · 9 kết nối · blocked 16 675 ms
+ * ⇒ `blocked ≈ (làn ÷ 6) × wait`, với wait p50 1 013 ms.
+ */
+{
+  check('[W124] có hằng trần kết nối HTTP/1.1 = 6', /const HTTP1_MAX_CONNECTIONS = 6;/.test(SRC), true);
+  check('[W124] có bộ đo giao thức apiProtoCtl', /const apiProtoCtl = \{/.test(SRC), true);
+  check('[W124] dùng nextHopProtocol (nguồn duy nhất cho biết h2 hay http/1.1)',
+    /nextHopProtocol/.test(extractFn('noteApiProtocol')), true);
+  check('[W124] đo blocked = requestStart − startTime (đúng trường blocked của HAR)',
+    /en\.requestStart - en\.startTime/.test(extractFn('noteApiProtocol')), true);
+  check('[W124] đo wait = responseStart − requestStart (đúng trường wait của HAR)',
+    /en\.responseStart - en\.requestStart/.test(extractFn('noteApiProtocol')), true);
+  check('[W124] noteApiProtocol() được gọi sau mỗi fetch (không await, không chặn)',
+    /noteApiProtocol\(\);/.test(stripComments(SRC)), true);
+  check('[W124] có dòng log nghiệm thu 🔌 GIAO THỨC', /🔌 GIAO THỨC: /.test(SRC), true);
+
+  // ── Chạy THẬT applyApiProtoCap với 3 trạng thái ──────────────────────────
+  const capSrc = extractFn('applyApiProtoCap');
+  const mk = (h2, h11) => {
+    const lane = { limit: 96, setLimit(n) { this.limit = n; return n; }, getLimit() { return this.limit; } };
+    const ctl = { h2, h11, unknown: 0, blockedMsTotal: 0, blockedN: 0, blockedMax: 0,
+                  waitMsTotal: 0, waitN: 0, cappedAt: 0, lastChangeAt: 0 };
+    const logs = [];
+    const fn = new Function('apiProtoCtl', 'apiSendLane', 'API_SEND_PARALLEL', 'HTTP1_MAX_CONNECTIONS', 'logLine',
+      capSrc + '\nreturn applyApiProtoCap;')(ctl, lane, 96, 6, (m) => logs.push(m));
+    return { lane, ctl, logs, fn };
+  };
+
+  // (a) đa số http/1.1 ⇒ kẹp 6
+  {
+    const t = mk(0, 143); t.fn();
+    check('[W124] HTTP/1.1 đa số ⇒ làn kẹp về 6', t.lane.getLimit(), 6);
+    check('[W124] HTTP/1.1 ⇒ cappedAt = 6', t.ctl.cappedAt, 6);
+    check('[W124] HTTP/1.1 ⇒ log ⛔ có số mẫu 143/143', /⛔.*143\/143/.test(t.logs[0] || ''), true);
+  }
+  // (b) đa số h2 ⇒ giữ 96, KHÔNG bóp oan
+  {
+    const t = mk(24, 0); t.fn();
+    check('[W124] HTTP/2 đa số ⇒ làn GIỮ 96 (không bóp oan)', t.lane.getLimit(), 96);
+    check('[W124] HTTP/2 ⇒ log ✅', /✅/.test(t.logs[0] || ''), true);
+  }
+  // (c) chưa đủ mẫu ⇒ KHÔNG kết luận
+  {
+    const t = mk(0, 3); t.fn();
+    check('[W124] chưa đủ 8 mẫu ⇒ làn giữ 96', t.lane.getLimit(), 96);
+    check('[W124] chưa đủ 8 mẫu ⇒ không in log', t.logs.length, 0);
+    check('[W124] chưa đủ 8 mẫu ⇒ cappedAt vẫn 0', t.ctl.cappedAt, 0);
+  }
+  // (d) gọi lại nhiều lần ⇒ không setLimit liên tục
+  {
+    const t = mk(0, 143);
+    let calls = 0;
+    const orig = t.lane.setLimit.bind(t.lane);
+    t.lane.setLimit = (n) => { calls++; return orig(n); };
+    t.fn(); t.fn(); t.fn();
+    check('[W124] kẹp chỉ xảy ra MỘT lần (không setLimit mỗi lần đo)', calls, 1);
+  }
+  // (e) h2 nhiều hơn h1.1 (edge đổi giữa phiên) ⇒ mở lại 96
+  {
+    const t = mk(30, 10); t.fn();
+    check('[W124] h2 nhiều hơn ⇒ KHÔNG kẹp', t.lane.getLimit(), 96);
+  }
+
+  // ── Không đụng đường gửi ─────────────────────────────────────────────────
+  check('[W124] KHÔNG thêm lệnh gửi nào (không có fetch mới trong bộ đo)',
+    /fetch\(/.test(extractFn('noteApiProtocol')), false);
+  check('[W124] noteApiProtocol bọc try/catch (đo hỏng không được làm hỏng lượt gửi)',
+    /catch \(e\) \{ \/\* đo không bao giờ được làm hỏng lượt gửi \*\/ \}/.test(extractFn('noteApiProtocol')), true);
+}
+
 if (fails.length) {
   console.log(`✗ ${fails.length}/${pass + fails.length} kịch bản THẤT BẠI:\n`);
   fails.forEach((f) => console.log('  ✗ ' + f));
