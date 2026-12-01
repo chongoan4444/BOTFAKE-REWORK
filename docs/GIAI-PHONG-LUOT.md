@@ -345,6 +345,12 @@ Dấu hiệu phân biệt (HAR của Chrome **không ghi** `httpVersion`): heade
 `Transfer-Encoding` **bị cấm trong HTTP/2** ⇒ có mặt = HTTP/1.1, vắng cả hai = HTTP/2.
 `203.205.11.134` xuất hiện ở **cả hai** (10-17 h2, 12-01 h1.1) ⇒ **cùng server, khác giao thức**.
 
+> **SỬA LẠI (2026-11-11):** kết luận "không phải Pancake hạ cấp" ở trên là **SAI**. Đo lại toàn bộ
+> 25 HAR bằng **pseudo-header `:authority`** (chỉ HTTP/2 mới có) cho thấy `pancake.vn` **từng trả
+> h2** (10-17 → 11-14) rồi **hạ xuống h1.1** (11-24 → 12-01) trên **cùng các IP**
+> `203.171.22.30` / `203.205.11.134` / `113.20.119.29`, trong khi `content.pancake.vn` **vẫn h2**.
+> Chi tiết: `docs/DOI-SOAT-0.5.62.md` §4 và §6.
+
 ### 9.2 Cơ chế
 
 `blocked` = thời gian request **xếp hàng trong Chrome**, chưa hề gửi đi.
@@ -404,6 +410,8 @@ Chỉ đổi **số làn**, không đổi thứ tự kênh, không đổi phán 
 | send50 | 12-01 | 4 | 0,6 s | 7,2 | 448 ms |
 | send400 | 12-01 | 143 | 28,0 s | 5,1 | 1 071 ms |
 | send | 11-24 | 51 | 12,9 s | 4,0 | 944 ms |
+
+Đối soát source extension `0.5.62_0/`: **`docs/DOI-SOAT-0.5.62.md`**.
 
 Phân tích đầy đủ "nếu buộc phải đi HTTP/1.1 thì còn đạt tốc độ nào" — trần 6 ống, `wait` theo tải,
 3 chỗ lãng phí, và vì sao chỉ Socket mới vượt được: **`docs/HTTP1-TOC-DO.md`**.
