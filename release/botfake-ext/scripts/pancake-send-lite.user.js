@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BOTFAKE LITE (Wave 200 · Tab + Clipboard)
 // @namespace    salescript
-// @version      1.93.11-w200.125
+// @version      1.93.11-w200.126
 // @description  BOTFAKE — nền v1.91.72 Tab + Clipboard, điều phối Wave 200 cục bộ trong tab Pancake (4 làn chính + 2 làn bù song song).
 // @author       SALESCRIPT
 // @match        https://pancake.vn/*
@@ -62,7 +62,7 @@
   /* ============================ HẰNG SỐ ============================ */
 
   const PANEL_ID = 'ssb-root';          // ssb = SaleScript Bulk — không đụng pk-*/adj-*/pancake-* của script khác
-  const APP_VERSION = '1.93.11-W200.125'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
+  const APP_VERSION = '1.93.11-W200.126'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
   const STYLE_ID = 'ssb-style';
 
   const MAX_NAME_LIST = 12;             // số tên hiển thị khi xác nhận
@@ -5980,6 +5980,9 @@
         return { ok: false, sent: false, error: res.error };
       }
       if (res && res.success) {
+        /* [W126] Đếm tin GỬI ĐƯỢC qua Ext. Chỉ để phát hiện "Ext có việc mà 0 tin" (extension
+         * hỏng, vd thiếu doc_id) — không ảnh hưởng đường gửi. */
+        try { sendDiag.extSuccess = (sendDiag.extSuccess || 0) + 1; } catch (eEs) { /* ignore */ }
         extSendCtl.lastOutcomeOk = true; // [v1.92.45] chỉ ca này mới được nuôi p90 + tăng làn
         noteExtSendOutcome('responded', extSendPermit, extSendStartedAt ? Date.now() - extSendStartedAt : null);
         // HỌC THEO app (onSuccess → update_global_id): globalUserId extension trả về có thể ĐÚNG
@@ -7354,7 +7357,7 @@
     return result;
   }
 
-  /* ═══ [1.93.11-W200.125] TRẦN 6 KẾT NỐI CỦA HTTP/1.1 — ĐO ĐƯỢC, KHÔNG ĐOÁN ═══
+  /* ═══ [1.93.11-W200.126] TRẦN 6 KẾT NỐI CỦA HTTP/1.1 — ĐO ĐƯỢC, KHÔNG ĐOÁN ═══
    * Log + HAR ngày 2026-12-01 (5 file, 158 lệnh gửi) đo bằng Chrome DevTools HAR:
    *   file        ngày        n    giao thức   kết nối TCP   blocked p50   lệnh/s
    *   tinnhanthread 10-28     24   HTTP/2         1            2 ms        20,9
@@ -7386,7 +7389,97 @@
     lastChangeAt: 0,
     seen: 0,                       // số entry Resource Timing đã đọc (để biết bộ đo CÓ CHẠY)
     since: 0,                      // [W125] epoch lúc bắt đầu lượt: chỉ nhận mẫu SINH RA sau mốc này
+    byProto: {},                   // [W126] đếm theo TỪNG giá trị nextHopProtocol đo được (kể cả rỗng)
   };
+  /* [W126] VÌ SAO PHẢI ĐỔI SANG PerformanceObserver — lỗi thứ BA của cùng một bộ đo.
+   *
+   * Resource Timing buffer của Chrome mặc định chỉ giữ **250 entry** (`bufferSize`).
+   * Lô 611 chat có **576 request `/messages`** ⇒ khi `noteApiProtocol()` hỏi
+   * `getEntriesByType('resource')`, 576 request đó ĐÃ BỊ ĐẨY KHỎI buffer, chỉ còn
+   * entry của JS/CSS/ảnh ⇒ regex `/messages` không khớp gì ⇒ `entry 0`, `chưa có mẫu`.
+   * Đó đúng là log 20:38 ngày 2026-12-01 (bản W200.126 đã sửa xong lỗi đồng hồ mà vẫn 0).
+   *
+   * `observe({ buffered: true })` nhận được MỌI entry kể từ lúc trang mở, không bị
+   * giới hạn 250. Đây là nguồn duy nhất đáng tin cho lô lớn.
+   * KHÔNG đọc số gì khác từ đây, KHÔNG chặn đường gửi. */
+  const apiProtoObs = { started: false, fail: '' };
+  function startApiProtoObserver() {
+    if (apiProtoObs.started) return true;
+    try {
+      /* Nhận CẢ HAI: chuẩn là biến toàn cục `PerformanceObserver`, nhưng đọc qua
+       * `performance` cũng hợp lệ và cho phép test tiêm bản giả để kiểm đường chính. */
+      /* Ưu tiên `performance.PerformanceObserver` (chuẩn + cho phép test tiêm bản giả),
+       * rồi mới tới biến toàn cục. Trong trình duyệt hai chỗ là cùng một hàm. */
+      const PO = (typeof performance !== 'undefined' && performance && performance.PerformanceObserver)
+        ? performance.PerformanceObserver
+        : (typeof PerformanceObserver !== 'undefined' ? PerformanceObserver : null);
+      if (!PO) { apiProtoObs.fail = 'no-PerformanceObserver'; return false; }
+      const obs = new PO((list) => {
+        try {
+          const items = list.getEntries();
+          for (let i = 0; i < items.length; i++) takeApiProtoEntry(items[i]);
+          applyApiProtoCap();
+        } catch (eObs) { /* đo hỏng không được làm hỏng lượt gửi */ }
+      });
+      /* `type: 'resource'` + buffered: nhận cả entry phát sinh TRƯỚC lúc observe. */
+      obs.observe({ type: 'resource', buffered: true });
+      apiProtoObs.started = true;
+      apiProtoObs.fail = '';
+      return true;
+    } catch (e) { apiProtoObs.fail = String((e && e.message) || e); return false; }
+  }
+  /** Xử lý MỘT entry — dùng chung cho PerformanceObserver và đường quét dự phòng. */
+  function takeApiProtoEntry(en) {
+    try {
+      if (!en || en._bfSeen) return;
+      if (!/\/messages(\?|$)/.test(en.name || '')) return;
+      /* [W126] BỘ LỌC DÙNG CHUNG cho CẢ HAI ĐƯỜNG (observer + dự phòng). Phải nằm ở đây,
+       * không phải ở `noteApiProtocol()` — nếu để ở ngoài thì PerformanceObserver (đường
+       * chính) sẽ nuốt cả entry của lượt trước ⇒ kẹp làn oan bằng số cũ.
+       *
+       *  (a) `since` = epoch lúc bấm gửi. Request phải BẮT ĐẦU sau mốc này.
+       *      `startTime/requestStart/responseEnd` là mốc TƯƠNG ĐỐI từ `timeOrigin`,
+       *      nên mốc tuyệt đối = timeOrigin + startRel. (Đã từng so thẳng với Date.now()
+       *      ⇒ lệch 1,79e12 ⇒ đếm 0 mẫu — xem §9.6 docs.)
+       *  (b) entry quá cũ (xong > 3 s trước) thì bỏ — chỉ để chống đếm trùng số của lần
+       *      trước khi đồng hồ không đo được. */
+      const nowRel = (typeof performance !== 'undefined' && typeof performance.now === 'function')
+        ? performance.now() : null;
+      const timeOrigin = (typeof performance !== 'undefined' && performance.timeOrigin) ? performance.timeOrigin : 0;
+      const since = apiProtoCtl.since || 0;
+      if (en.responseEnd > 0 && nowRel !== null && (nowRel - en.responseEnd) > 3000) return;
+      /* Nếu trình duyệt KHÔNG có `timeOrigin` thì KHÔNG suy được mốc tuyệt đối —
+       * bỏ qua bước này (chỉ còn luật 3 s) chứ KHÔNG được loại tất cả mẫu. */
+      if (since > 0 && timeOrigin > 0) {
+        const startAbs = timeOrigin + (en.requestStart || en.startTime || 0);
+        if (startAbs > 0 && startAbs < since) return;   // request của lượt TRƯỚC
+      }
+      en._bfSeen = 1;
+      apiProtoCtl.seen = (apiProtoCtl.seen || 0) + 1;
+      const proto = String(en.nextHopProtocol || '');
+      if (proto === 'h2' || proto === 'h3') apiProtoCtl.h2++;
+      else if (proto === 'http/1.1' || proto === 'http/1.0') apiProtoCtl.h11++;
+      else apiProtoCtl.unknown++;
+      /* Phòng thủ: nếu `byProto` chưa có (bị khởi tạo thiếu) thì tạo — nếu để ném lỗi
+       * ở đây, `try/catch` bọc ngoài sẽ nuốt và `blocked`/`wait` KHÔNG BAO GIỜ được cộng
+       * (đã mắc đúng lỗi này ở test: h2/h11 đúng mà blocked/wait = 0). */
+      const key = proto || '(rỗng)';
+      if (!apiProtoCtl.byProto) apiProtoCtl.byProto = {};
+      apiProtoCtl.byProto[key] = (apiProtoCtl.byProto[key] || 0) + 1;
+      /* startTime → requestStart = xếp hàng chờ ống; requestStart → responseStart = server */
+      if (en.requestStart > 0 && en.startTime > 0) {
+        const blocked = Math.max(0, Math.round(en.requestStart - en.startTime));
+        apiProtoCtl.blockedMsTotal += blocked;
+        apiProtoCtl.blockedN++;
+        if (blocked > apiProtoCtl.blockedMax) apiProtoCtl.blockedMax = blocked;
+      }
+      if (en.responseStart > 0 && en.requestStart > 0) {
+        const wait = Math.max(0, Math.round(en.responseStart - en.requestStart));
+        apiProtoCtl.waitMsTotal += wait;
+        apiProtoCtl.waitN++;
+      }
+    } catch (e) { /* ignore */ }
+  }
   /** Đọc giao thức + thời gian xếp hàng của request VỪA xong, từ Resource Timing.
    *  `nextHopProtocol` là nguồn DUY NHẤT cho biết h2 hay http/1.1 — HAR của Chrome
    *  không ghi `httpVersion`. Nếu trình duyệt không hỗ trợ thì im lặng bỏ qua (không
@@ -7406,43 +7499,12 @@
        *   Đó đúng là hiện tượng trong log 19:49–19:54 (17 790 chat, 1 907 fetch):
        *     `🔌 GIAO THỨC: chưa có mẫu · blocked TB/max 0/0ms · server TB 0ms`
        *   Nay so bằng ĐỒNG HỒ CÙNG GỐC: `performance.now()` (cùng gốc với timeOrigin). */
-      const nowRel = (typeof performance.now === 'function') ? performance.now() : null;
-      for (let i = list.length - 1; i >= 0 && i >= list.length - 80; i--) {
-        const en = list[i];
-        if (!en || en._bfSeen) continue;
-        if (!/\/messages(\?|$)/.test(en.name || '')) continue;
-        if (nowRel !== null && en.responseEnd > 0) {
-          /* [W125] Nếu đồng hồ ĐO ĐƯỢC (có `responseStart`) thì còn phải kiểm thêm: mẫu thuộc
-           * lượt NÀY hay lượt trước? Mẫu của lượt trước đã bị luật cũ (3 s) loại, nhưng luật
-           * 3 s là mẹo chứ không phải sự thật — nó bỏ oan ca mở trang mới rồi bấm gửi ngay.
-           * Nay dùng mốc THẬT: request phải BẮT ĐẦU sau lúc lượt gửi bắt đầu. */
-          const since = apiProtoCtl.since || 0;
-          const startAbs = (typeof performance !== 'undefined' && performance.timeOrigin ? performance.timeOrigin : 0)
-            + (en.requestStart || en.startTime || 0);
-          if (since > 0 && startAbs > 0 && startAbs < since) continue;   // request của lượt trước
-          if (nowRel - en.responseEnd > 3000) continue;                  // vẫn giữ luật 3 s cho ca thiếu mốc
-        }
-        if (nowRel === null && !en.responseEnd) continue;
-        try { en._bfSeen = 1; } catch (e0) { /* ignore */ }
-        apiProtoCtl.seen = (apiProtoCtl.seen || 0) + 1;
-        const proto = String(en.nextHopProtocol || '');
-        if (proto === 'h2' || proto === 'h3') apiProtoCtl.h2++;
-        else if (proto === 'http/1.1' || proto === 'http/1.0') apiProtoCtl.h11++;
-        else apiProtoCtl.unknown++;
-        /* startTime → requestStart = xếp hàng chờ kết nối (đúng `blocked` của HAR).
-         * requestStart → responseStart = server xử lý (đúng `wait` của HAR).
-         * Đo được cả hai thì mới phân biệt được "máy tự chờ" và "server chậm". */
-        if (en.requestStart > 0 && en.startTime > 0) {
-          const blocked = Math.max(0, Math.round(en.requestStart - en.startTime));
-          apiProtoCtl.blockedMsTotal += blocked;
-          apiProtoCtl.blockedN++;
-          if (blocked > apiProtoCtl.blockedMax) apiProtoCtl.blockedMax = blocked;
-        }
-        if (en.responseStart > 0 && en.requestStart > 0) {
-          apiProtoCtl.waitMsTotal += Math.max(0, Math.round(en.responseStart - en.requestStart));
-          apiProtoCtl.waitN++;
-        }
-      }
+      /* [W126] ĐÂY CHỈ LÀ ĐƯỜNG DỰ PHÒNG (trình duyệt không có PerformanceObserver).
+       * Đường chính là `startApiProtoObserver()` — nó KHÔNG bị giới hạn 250 entry của
+       * Resource Timing buffer, nên mới đo được lô lớn (576 request).
+       * Bộ lọc (mẫu thuộc lượt này / còn mới) nằm TRONG `takeApiProtoEntry` để hai đường
+       * không bao giờ lệch nhau. Đường này chỉ xét 40 entry cuối vì buffer hay đẩy entry cũ. */
+      for (let i = list.length - 1; i >= 0 && i >= list.length - 40; i--) takeApiProtoEntry(list[i]);
       applyApiProtoCap();
     } catch (e) { /* đo không bao giờ được làm hỏng lượt gửi */ }
   }
@@ -9213,7 +9275,16 @@
         const whyNoList = docIdReady()
           ? 'extension TRẢ LỜI nhưng không có data.threadsWithGlobalId (lệnh lạ/phiên bản khác)'
           : 'THIẾU doc_id ⇒ extension reject "Missing doc_id" (chưa chạy được lần nào)';
-        try { logLine('🧩 [doc_id] batch rỗng — ' + whyNoList); } catch (e) { /* ignore */ }
+        try {
+          logLine('🧩 [doc_id] batch rỗng — ' + whyNoList);
+          /* [W126] Nói luôn HẬU QUẢ. Log 2026-12-01 20:35 có đúng dòng lỗi này nhưng
+           * không dòng nào nói "Ext hỏng", nên phải đọc cả 154 dòng mới đoán ra.
+           * Không hạ tiêu chí: đây chỉ là log, không đổi đường gửi. */
+          if (!docIdReady()) {
+            logLine('⛔ HỆ QUẢ: đường Extension + dò global_id hàng loạt KHÔNG chạy được lượt này '
+              + '⇒ mọi ca FB từ chối chỉ còn Socket/API để bù. KHÔNG phải lỗi mạng, KHÔNG phải chậm do làn.');
+          }
+        } catch (e) { /* ignore */ }
         return 0;
       }
       if (!list.length) return 0;
@@ -10375,6 +10446,11 @@
           + (waveDiag.wavesStarted ? Math.round(waveDiag.gateWaitMsTotal / waveDiag.wavesStarted) : 0) + '/' + waveDiag.gateWaitMsMax + 'ms'
           + ' · peak Socket queue/active/cool ' + waveDiag.maxSocketRetryQueue + '/' + waveDiag.maxSocketRetryActive + '/' + waveDiag.maxSocketCooldown
           + ' · peak Ext queue/active ' + waveDiag.maxExtQueue + '/' + waveDiag.maxExtActive
+          /* [W126] ĐƯỜNG EXT CÓ CHẾT KHÔNG — "queue cao mà gửi được 0 tin" là dấu hiệu
+           * extension hỏng (vd thiếu doc_id), khác hẳn "queue 0 vì không có việc". */
+          + (waveDiag.maxExtQueue > 0 && !sendDiag.extSuccess
+            ? ' · ⛔ Ext CÓ VIỆC nhưng gửi được 0 tin ⇒ ĐƯỜNG EXT HỎNG (xem 🧩 doc_id phía trên)'
+            : '')
           + ' · peak Socket/page active total/per-page ' + waveDiag.maxSocketLaneActiveTotal + '/' + waveDiag.maxSocketLaneActivePerPage
           + ' · peak Socket/page waiting total/per-page ' + waveDiag.maxSocketLaneWaitingTotal + '/' + waveDiag.maxSocketLaneWaitingPerPage
           + ' · Socket/page limits cuối [' + socketLaneFinal.limits + ']'
@@ -10462,13 +10538,20 @@
         try {
           const C = apiProtoCtl;
           const nP = C.h2 + C.h11;
-          logLine('🔌 GIAO THỨC: ' + (nP ? ('h2 ' + C.h2 + ' · http/1.1 ' + C.h11) : ('chưa có mẫu (entry ' + (C.seen || 0) + ')'))
+          try {
+            const bp = Object.keys(C.byProto || {}).map((k) => k + '×' + C.byProto[k]).join(' · ');
+            if (bp) logLine('🔎 nextHopProtocol đo được: ' + bp
+              + ((C.byProto || {})['(rỗng)'] ? ' ← có entry RỖNG nghĩa là không đọc được giao thức' : ''));
+          } catch (eBp) { /* ignore */ }
+          logLine('🔌 GIAO THỨC: ' + (nP ? ('h2 ' + C.h2 + ' · http/1.1 ' + C.h11) : ('CHƯA ĐO ĐƯỢC (entry ' + (C.seen || 0) + ')'))
             + (C.unknown ? (' · không rõ ' + C.unknown) : '')
             + ' · blocked TB/max ' + Math.round(C.blockedMsTotal / Math.max(1, C.blockedN)) + '/' + C.blockedMax + 'ms'
             + ' · server TB ' + Math.round(C.waitMsTotal / Math.max(1, C.waitN)) + 'ms'
             + ' · làn API ' + (typeof apiSendLane.getLimit === 'function' ? apiSendLane.getLimit() : API_SEND_PARALLEL)
             + (C.cappedAt ? (' (kẹp ' + C.cappedAt + ')') : '')
-            + ' · trần h1.1 ' + HTTP1_MAX_CONNECTIONS);
+            /* [W126] KHÔNG in "trần 6" như một sự thật đã kiểm. Chỉ in khi ĐÃ ĐO được
+             * giao thức; chưa đo được thì ghi rõ — tránh đọc log thành "đã kẹp 6". */
+            + (nP ? (' · trần h1.1 ' + HTTP1_MAX_CONNECTIONS) : ' · trần h1.1: CHƯA KIỂM'));
         } catch (eG) { /* ignore */ }
         logLine('🌐 API NỀN: queued(nền)/started(nền+đồng bộ)/fetch ' + sendDiag.apiQueued + '/' + sendDiag.apiStarted + '/' + sendDiag.apiFetchAttempts
           + ' · OK/rejected/không rõ ' + sendDiag.apiSuccess + '/' + sendDiag.apiRejected + '/' + sendDiag.apiUnknown

@@ -1823,11 +1823,11 @@ check('reset đầu lượt phải xoá CẢ HAI chỉ mục của danh sách g�
   check('[W124] có hằng trần kết nối HTTP/1.1 = 6', /const HTTP1_MAX_CONNECTIONS = 6;/.test(SRC), true);
   check('[W124] có bộ đo giao thức apiProtoCtl', /const apiProtoCtl = \{/.test(SRC), true);
   check('[W124] dùng nextHopProtocol (nguồn duy nhất cho biết h2 hay http/1.1)',
-    /nextHopProtocol/.test(extractFn('noteApiProtocol')), true);
+    /nextHopProtocol/.test(extractFn('takeApiProtoEntry')), true);
   check('[W124] đo blocked = requestStart − startTime (đúng trường blocked của HAR)',
-    /en\.requestStart - en\.startTime/.test(extractFn('noteApiProtocol')), true);
+    /en\.requestStart - en\.startTime/.test(extractFn('takeApiProtoEntry')), true);
   check('[W124] đo wait = responseStart − requestStart (đúng trường wait của HAR)',
-    /en\.responseStart - en\.requestStart/.test(extractFn('noteApiProtocol')), true);
+    /en\.responseStart - en\.requestStart/.test(extractFn('takeApiProtoEntry')), true);
   check('[W124] noteApiProtocol() được gọi sau mỗi fetch (không await, không chặn)',
     /noteApiProtocol\(\);/.test(stripComments(SRC)), true);
   check('[W124] có dòng log nghiệm thu 🔌 GIAO THỨC', /🔌 GIAO THỨC: /.test(SRC), true);
@@ -1926,15 +1926,35 @@ check('reset đầu lượt phải xoá CẢ HAI chỉ mục của danh sách g�
       const ctl = { h2: 0, h11: 0, unknown: 0, blockedMsTotal: 0, blockedN: 0, blockedMax: 0,
                     waitMsTotal: 0, waitN: 0, cappedAt: 0, lastChangeAt: 0, seen: 0 };
       let called = 0;
-      const perf = { now: () => NOW_REL, getEntriesByType: () => entries };
-      const fn = new Function('performance', 'apiProtoCtl', 'applyApiProtoCap',
-        noteSrc + '\nreturn noteApiProtocol;')(perf, ctl, () => { called++; });
-      return { fn, ctl, get called() { return called; } };
+      /* [W126] Giả lập PerformanceObserver: đường CHÍNH của bộ đo (không bị giới hạn
+       * 250 entry của Resource Timing buffer). Đường `getEntriesByType` chỉ là dự phòng. */
+      const perf = {
+        now: () => NOW_REL,
+        timeOrigin: 1700000000000,   // trình duyệt THẬT luôn có timeOrigin
+        getEntriesByType: () => entries,
+        PerformanceObserver: class {
+          constructor(cb) { this.cb = cb; }
+          observe() { try { this.cb({ getEntries: () => entries }); } catch (e) { /* ignore */ } }
+        },
+      };
+      /* [W126] noteApiProtocol nay chỉ là đường DỰ PHÒNG, phần đếm nằm ở takeApiProtoEntry. */
+      const factory = new Function('performance', 'apiProtoCtl', 'applyApiProtoCap', 'apiProtoObs',
+        extractFn('takeApiProtoEntry') + '\n' + extractFn('startApiProtoObserver') + '\n'
+        + noteSrc + '\n'
+        + 'return { note: noteApiProtocol, start: startApiProtoObserver };'
+      )(perf, ctl, () => { called++; }, { started: false, fail: '' });
+      /* Đường CHÍNH: bật observer ⇒ nó tự lấy MỌI entry, không giới hạn 40/250. */
+      factory.start();
+      return { fn: () => { factory.note(); }, ctl, get called() { return called; } };
     };
+    /* [W126] Mốc phải nằm GẦN hiện tại (NOW_REL) — không phải giây thứ 1 của tab.
+     * Request thật của lượt đang chạy luôn ở quanh `performance.now()`, và `since`
+     * (mốc bấm gửi) chỉ loại request CŨ HƠN nó. Dùng startTime: 1000 là dựng cảnh
+     * "request của lượt trước" ⇒ bị loại đúng luật, không phải lỗi. */
     const ent = (proto, blocked, wait, name) => ({
       name: name || 'https://pancake.vn/api/v1/pages/1/conversations/2/messages?x=1',
-      nextHopProtocol: proto, startTime: 1000, requestStart: 1000 + blocked,
-      responseStart: 1000 + blocked + wait, responseEnd: NOW_REL - 100,
+      nextHopProtocol: proto, startTime: NOW_REL - 60000, requestStart: NOW_REL - 60000 + blocked,
+      responseStart: NOW_REL - 60000 + blocked + wait, responseEnd: NOW_REL - 100,
     });
 
     // (1) đếm đúng h2 / h1.1, blocked/wait đúng công thức HAR
@@ -1945,7 +1965,10 @@ check('reset đầu lượt phải xoá CẢ HAI chỉ mục của danh sách g�
     check('[W124] blocked tổng = 2+4+16875', t1.ctl.blockedMsTotal, 16881);
     check('[W124] blocked max = 16875 (đúng send400.har)', t1.ctl.blockedMax, 16875);
     check('[W124] wait tổng = 900+800+1013', t1.ctl.waitMsTotal, 2713);
-    check('[W124] có gọi applyApiProtoCap sau khi đo', t1.called, 1);
+    /* [W126] Giờ có HAI đường cùng gọi `applyApiProtoCap`: PerformanceObserver (khi entry
+     * về) và `noteApiProtoProtocol` (dự phòng). Điều cần kiểm không phải "đúng 1 lần" mà
+     * là "CÓ gọi, và số đo không bị cộng trùng" ⇒ kiểm >= 1 và các tổng bên dưới. */
+    check('[W124] có gọi applyApiProtoCap sau khi đo', t1.called >= 1, true);
     // (2) chạy LẠI ⇒ KHÔNG đếm trùng (cờ _bfSeen)
     t1.fn();
     check('[W124] chạy lại KHÔNG đếm trùng (h2 vẫn 2)', t1.ctl.h2, 2);
@@ -1977,7 +2000,7 @@ check('reset đầu lượt phải xoá CẢ HAI chỉ mục của danh sách g�
       const ctl = { h2: 0, h11: 0, unknown: 0, blockedMsTotal: 0, blockedN: 0, blockedMax: 0,
                     waitMsTotal: 0, waitN: 0, cappedAt: 0, lastChangeAt: 0 };
       const fn = new Function('performance', 'apiProtoCtl', 'applyApiProtoCap',
-        extractFn('noteApiProtocol') + '\nreturn noteApiProtocol;')(undefined, ctl, () => {});
+        extractFn('noteApiProtocol') + '\n' + extractFn('takeApiProtoEntry') + '\nreturn noteApiProtocol;')(undefined, ctl, () => {});
       let threw = false; try { fn(); } catch (e) { threw = true; }
       check('[W124] không có performance ⇒ im lặng, không văng', threw, false);
     }
@@ -1994,7 +2017,7 @@ check('reset đầu lượt phải xoá CẢ HAI chỉ mục của danh sách g�
       const perf = { now: () => NOW_REL, timeOrigin: TIME_ORIGIN, getEntriesByType: () => entries };
       const entries = [];
       const fn = new Function('performance', 'apiProtoCtl', 'applyApiProtoCap',
-        noteSrc + '\nreturn noteApiProtocol;')(perf, ctl, () => {});
+        noteSrc + '\n' + extractFn('takeApiProtoEntry') + '\nreturn noteApiProtocol;')(perf, ctl, () => {});
       return { fn, ctl, entries };
     };
     /* Request của LƯỢT TRƯỚC: bắt đầu lúc tab mới mở (startTime 1 000 ms), vừa mới xong
@@ -2039,6 +2062,58 @@ check('reset đầu lượt phải xoá CẢ HAI chỉ mục của danh sách g�
   check('[W125] dòng WAVE in khởi động sync + kênh đầu + tới lệnh đầu',
     /khởi động sync ' \+ \(waveDiag\.sockSyncWaitMs/.test(SRC), true);
   check('[W125] có đo chờ Socket sync vào waveDiag', /waveDiag\.sockSyncWaitMs = /.test(SRC), true);
+
+  // ── W126: bộ đo phải sống qua lô LỚN (buffer Resource Timing chỉ 250 entry) ──
+  {
+    /* CA HỒI QUY của lô 611 chat: 576 request `/messages` nhưng buffer chỉ giữ 250 entry
+     * ⇒ `getEntriesByType` trả về toàn entry JS/CSS ⇒ `entry 0`. PerformanceObserver với
+     * `buffered: true` mới thấy hết. Test dựng đúng cảnh đó. */
+    const NOW_REL = 600000, TO = 1700000000000;
+    const ctl = { h2: 0, h11: 0, unknown: 0, blockedMsTotal: 0, blockedN: 0, blockedMax: 0,
+                  waitMsTotal: 0, waitN: 0, cappedAt: 0, lastChangeAt: 0, seen: 0, since: 0, byProto: {} };
+    const sendEntry = (i) => ({
+      name: 'https://pancake.vn/api/v1/pages/1/conversations/' + i + '/messages',
+      nextHopProtocol: 'http/1.1', startTime: NOW_REL - 50000, requestStart: NOW_REL - 50000 + 5,
+      responseStart: NOW_REL - 50000 + 1100, responseEnd: NOW_REL - 100,
+    });
+    /* Buffer chỉ còn 250 entry — và KHÔNG có entry `/messages` nào (đã bị đẩy ra). */
+    const buffer = Array.from({ length: 250 }, (_, i) => ({ name: 'https://pancake.vn/static/a' + i + '.js' }));
+    /* Observer thấy ĐỦ 576 entry. */
+    const all = Array.from({ length: 576 }, (_, i) => sendEntry(i));
+    let capCalls = 0;
+    const perf = {
+      now: () => NOW_REL, timeOrigin: TO,
+      getEntriesByType: () => buffer,
+      PerformanceObserver: class { constructor(cb) { this.cb = cb; } observe() { this.cb({ getEntries: () => all }); } },
+    };
+    const f = new Function('performance', 'apiProtoCtl', 'applyApiProtoCap', 'apiProtoObs',
+      extractFn('takeApiProtoEntry') + '\n' + extractFn('startApiProtoObserver')
+      + '\nreturn { start: startApiProtoObserver };')(perf, ctl, () => { capCalls++; }, { started: false, fail: '' });
+    f.start();
+    check('[W126] lô 576 request: observer đọc được ĐỦ 576 mẫu (buffer 250 không chặn)', ctl.seen, 576);
+    check('[W126] cả 576 đều là http/1.1', ctl.h11, 576);
+    check('[W126] byProto ghi nhận http/1.1', ctl.byProto['http/1.1'], 576);
+    check('[W126] có gọi applyApiProtoCap', capCalls >= 1, true);
+    /* Đường dự phòng với buffer 250 KHÔNG thấy gì — đây chính là hiện tượng `entry 0`
+     * trong log 20:38, và là lý do phải có observer chứ không thể chỉ nới cửa sổ. */
+    const ctl2 = { h2: 0, h11: 0, unknown: 0, blockedMsTotal: 0, blockedN: 0, blockedMax: 0,
+                   waitMsTotal: 0, waitN: 0, cappedAt: 0, lastChangeAt: 0, seen: 0, since: 0, byProto: {} };
+    const noteFn = new Function('performance', 'apiProtoCtl', 'applyApiProtoCap',
+      extractFn('takeApiProtoEntry') + '\n' + extractFn('noteApiProtocol') + '\nreturn noteApiProtocol;'
+    )({ now: () => NOW_REL, timeOrigin: TO, getEntriesByType: () => buffer }, ctl2, () => {});
+    noteFn();
+    check('[W126] đường dự phòng với buffer đã mất entry ⇒ 0 mẫu (đúng hiện tượng entry 0)', ctl2.seen, 0);
+  }
+  // apiProtoSnapshot phải trả lý do hỏng, không im lặng
+  check('[W126] bộ đo có ghi lý do khi không bật được observer', /apiProtoObs\.fail = 'no-PerformanceObserver'/.test(SRC), true);
+  // log không được khẳng định "trần h1.1 6" khi chưa đo
+  check('[W126] chưa đo được thì in CHƯA KIỂM, không in trần 6 như sự thật',
+    /trần h1\.1: CHƯA KIỂM/.test(SRC), true);
+  check('[W126] in byProto để biết nextHopProtocol rỗng hay h2', /nextHopProtocol đo được/.test(SRC), true);
+  // cảnh báo Ext hỏng
+  check('[W126] cảnh báo HỆ QUẢ khi thiếu doc_id', /HỆ QUẢ: đường Extension/.test(SRC), true);
+  check('[W126] có đếm extSuccess để phát hiện Ext hỏng', /extSuccess = \(sendDiag\.extSuccess \|\| 0\) \+ 1/.test(SRC), true);
+  check('[W126] cảnh báo khi Ext có việc mà 0 tin', /Ext CÓ VIỆC nhưng gửi được 0 tin/.test(SRC), true);
 
   // ── Không đụng đường gửi ─────────────────────────────────────────────────
   check('[W124] KHÔNG thêm lệnh gửi nào (không có fetch mới trong bộ đo)',

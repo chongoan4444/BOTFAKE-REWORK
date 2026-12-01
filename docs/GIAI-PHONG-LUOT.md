@@ -581,3 +581,64 @@ Số 5,1 cũ nằm giữa hai số này vì mẫu số lấy mốc phát cuối 
 **Ghi chú về `_blocked_queueing`:** giá trị này trong file chỉ **2,8 ms** trong khi `blocked`
 = 16 069 ms. Đừng dùng `_blocked_queueing` để kết luận "không xếp hàng" — với HTTP/1.1 nó
 không phản ánh thời gian chờ ống.
+
+### 9.9 W200.126 — lô 611 chat (12-01 20:35, W200.125): lỗi THỨ BA của bộ đo, và Ext hỏng
+
+Log đọc được: **611 chat · phát 72,4 s · chốt 118 s · 529 OK (86,6 %) = API 494 · Socket 35 · Ext 0**.
+Hai dòng đáng chú ý:
+
+```
+🔌 GIAO THỨC: chưa có mẫu (entry 0) · blocked TB/max 0/0ms · làn API 96
+🌐 API NỀN: fetch 576/576/576 · HTTP status [200×474] · queue wait TB/max 36 814/90 518ms
+           · fetch TB/max 16 601/20 026ms · fetch p50 17 835ms
+```
+
+#### (a) Vì sao `entry 0` lần nữa — lỗi thứ ba, không phải lỗi đồng hồ
+
+Resource Timing buffer của Chrome mặc định **250 entry**. Lô 611 chat có **576 request
+`/messages`** ⇒ khi hỏi `getEntriesByType('resource')`, 576 entry đó **đã bị đẩy khỏi buffer**,
+chỉ còn entry JS/CSS ⇒ regex `/messages` không khớp ⇒ `seen = 0`. Đã sửa lỗi đồng hồ ở W124b
+và lỗi mẫu-cũ ở W125 mà vẫn 0, vì **gốc không nằm ở điều kiện lọc**.
+
+Sửa: `PerformanceObserver({ type: 'resource', buffered: true })` — nhận **mọi** entry từ lúc
+trang mở, không giới hạn 250. `getEntriesByType` chỉ còn là đường dự phòng (40 entry cuối).
+Bộ lọc "mẫu thuộc lượt này / còn mới" **gộp vào `takeApiProtoEntry()`** để hai đường không lệch.
+Thêm `byProto` in ra từng giá trị `nextHopProtocol` đo được (kể cả `(rỗng)`).
+
+#### (b) `fetch TB 16 601 ms` KHÔNG phải server chậm
+
+Cùng request: `send400.har` (DevTools) đo `wait` **1 071–1 117 ms**, log đo `fetch` **16 601–17 835 ms**
+— chênh 15×, trong khi **HTTP 200 × 474, 429 = 0**. Hai số **không so sánh được**:
+`wait` HAR = `requestStart → responseStart`; `fetch` log = lúc script gọi → lúc nhận xong,
+**gồm cả thời gian chờ ống**. Nên `fetch` lớn là **hiệu ứng của làn 96**, không phải Pancake chậm.
+
+#### (c) RÚT LẠI "trần 6 ống là sàn cứng"
+
+Lô này đạt **8,44 lệnh/s**, trong khi trần tôi tính từ `send400.har` là **5,37/s**. Thực đo
+**vượt 57 %** ⇒ Chrome không chỉ mở 6 ống. Số học: 611 tin ÷ 6 ống × 1,117 s = 114 s;
+÷ 48 ống = 14 s; thực đo 72 s ⇒ hiệu dụng **~9,5 ống**. Kết luận "6 ống là sàn" ở §9.8 **sai**,
+giữ lại phần đúng: `send400.har` **tự nó** bị giới hạn 6 ống, nhưng không suy ra được cho mọi lô.
+
+#### (d) Đường Extension HỎNG ở lô này
+
+```
+🧩 [doc_id] batch rỗng — THIẾU doc_id ⇒ extension reject "Missing doc_id" (chưa chạy được lần nào)
+```
+
+Kết quả: `Ext 0` tin, `Ext dò 20 (đỉnh 0)` ⇒ mọi ca FB từ chối chỉ còn Socket/API để bù.
+Log cũ chỉ in **nguyên nhân**, không in **hậu quả**, nên phải đọc hết 154 dòng mới đoán ra.
+Nay thêm: dòng `⛔ HỆ QUẢ: đường Extension + dò global_id hàng loạt KHÔNG chạy được lượt này…`
+và cảnh báo trên dòng `🌊 WAVE`: `⛔ Ext CÓ VIỆC nhưng gửi được 0 tin ⇒ ĐƯỜNG EXT HỎNG`.
+
+#### (e) Dòng log đừng nói quá sự thật
+
+`trần h1.1 6` in ra như một sự thật đã kiểm, trong khi bộ đo đếm 0 mẫu. Nay: chưa đo được thì in
+**`trần h1.1: CHƯA KIỂM`**, và `chưa có mẫu` đổi thành **`CHƯA ĐO ĐƯỢC (entry N)`**.
+
+**Nghiệm thu lô sau (cả 3 phải thấy cùng lúc mới được kết luận):**
+
+| dòng | phải ra |
+|---|---|
+| `🔎 nextHopProtocol đo được` | `h2×N` hoặc `http/1.1×N` — **không** `(rỗng)×N` |
+| `entry` ở dòng API NỀN | **≈ số request `/messages`** (lô 611 ⇒ ~576), không phải 0 |
+| `làn API` | 6 (nếu h1.1 trội) hoặc 96 (nếu h2 trội) — **không** in trần khi chưa đo |
