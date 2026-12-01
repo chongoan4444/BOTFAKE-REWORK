@@ -13,6 +13,7 @@ Thư mục này là **bản copy riêng** của userscript đã sửa. Từ nay 
 | `docs/SLOW-ACK-RECOVERY.md` | Logic phục hồi ACK chậm: 3 lớp, 4 lỗ hổng đã vá, cách nghiệm thu |
 | `docs/SEND-PATH-EXT-VS-SCRIPT.md` | Đối chiếu hợp đồng extension Pancake v2 `0.5.62` ↔ script (bản đã đánh dấu "ĐÃ SỬA") |
 | `docs/TAIL-SPEEDUP.md` | **Đuôi lô 169 s** của lô 19:15: số đo, chẩn đoán, 3 thay đổi C1–C3, cách đọc log lô sau |
+| `tools/check-protocol.js` | Dán vào Console tab pancake.vn: in bảng host × giao thức (`h2`/`h3`/`http/1.1`) để biết API có bị trần 6 kết nối (~5,5 tin/s) hay không |
 | `tools/har-slim.mjs` | Thu nhỏ HAR để vừa giới hạn 25 MB của repo (6–13 MB → 0,3–1 MB), tự che `access_token`/`fb_dtsg`/cookie, đọc được cả HAR **đã bị cắt** (`--repair`) |
 | `docs/CHAM-DI-2026-12-01.md` | Soát 3 tệp `send1.har` · `send3.har` · console 12-01: vì sao gửi chậm đi (13,4 → 1,4 tin/s), số đo "trước vs nay" từ các HAR cũ |
 | `docs/ACK-BAO-SAI.md` | "Gửi được mà báo không được": block lỗi của **task khác** bị tính cho tin của ta ⇒ ❌ oan; đã bỏ task mark-read + quy lỗi theo `otid`/`task_id` |
