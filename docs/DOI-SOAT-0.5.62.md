@@ -204,3 +204,43 @@ File: OpenAPI 3.1.0, `servers: https://botcake.io/api/public_api/v1`, **98 opera
   **tôi không có số đo** cho đường này. Mọi con số "nhanh bao nhiêu" cho broadcast đều là **giả thuyết**.
 - Cần kiểm tra thực tế: `marketing_setup` có `ready_to_send = true` không (cần ad account + có
   subscriber token), và `estimate_recipients` trả về bao nhiêu trên tệp thật của anh.
+
+### 8.5 ĐO LẠI: nội dung các lô lớn CÓ GIỐNG NHAU — nên broadcast dùng được
+
+Trước khi kết luận "không dùng được", phải biết nội dung gửi cho N chat có trùng nhau không
+(broadcast dùng **một flow chung** cho cả tệp). Đo bằng cách bóc trường `message` trong
+`postData` multipart của **mọi** lệnh `reply_inbox` trong 25 HAR:
+
+| HAR | số lệnh | số **chat khác nhau** | số **nội dung khác nhau** | |
+|---|---|---|---|---|
+| `send400.har` | 143 | **143** | **1** | 1 nội dung cho 143 chat |
+| `send.har` | 51 | **51** | **1** | 1 nội dung cho 51 chat |
+| `tinnhanthread.har` | 24 | **24** | **1** | 1 nội dung cho 24 chat |
+| `send100.har` | 5 | 5 | 1 | |
+| `send50.har` | 4 | 4 | 1 | |
+| `batmesss.har` | 13 | 5 | **7** | trả lời tay, nội dung riêng |
+| `tinnhan.har` | 13 | 13 | **6** | trả lời tay, nội dung riêng |
+
+**Kết luận đảo ngược:** đúng cái lô **chậm nhất** (`send400`: 143 chat, 143 lệnh, `blocked`
+16 876 ms) lại là lô **có 1 nội dung duy nhất** — **đúng hình dạng của broadcast**. Các lô
+nội dung riêng (`batmesss`, `tinnhan`) thì nhỏ (13 lệnh) và vốn đã nhanh, không phải chỗ mất tốc độ.
+
+⇒ **Broadcast dùng được cho chính bài toán đang chậm.** Nó không thay thế toàn bộ script; nó thay
+đúng cái khâu "bắn cùng một câu cho 1 433 khách".
+
+### 8.6 Điều kiện sống còn (phải đo trước khi tin)
+
+Broadcast **chỉ tới được người có `subscription_token`** và **chưa nhận marketing message trong
+12 giờ**. Spec: *"For marketing messages only people with a subscription token not messaged in the
+last 12 hours count"*. Nghĩa là **1 433 khách hàng của page KHÔNG đồng nghĩa 1 433 người nhận được**.
+
+Phải kiểm bằng 2 lệnh **chỉ đọc, không gửi gì**:
+
+```
+GET  /pages/{page_id}/marketing_messages/setup      → ready_to_send, còn thiếu bước nào
+POST /pages/{page_id}/broadcasts/estimate           → đúng bao nhiêu người sẽ nhận
+```
+
+- `ready_to_send = false` ⇒ thiếu ad account / subscriber / campaign ⇒ **đường này đóng**, quay lại
+  §5 (`6 ÷ wait` hoặc Socket).
+- `estimate_recipients` ≪ 1 433 ⇒ chỉ một phần khách nhận được; phần còn lại vẫn phải đi HTTP/Socket.
