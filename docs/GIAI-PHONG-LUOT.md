@@ -1,0 +1,1008 @@
+# Giải phóng trạng thái lượt cũ — 1.93.18-W200.133
+
+**Yêu cầu:** "mỗi lượt gửi xong thì sẽ giải phóng hết tất cả dữ liệu cũ tránh gây lỗi ảnh hưởng lượt sau".
+
+**Bản vá:** `scripts/pancake-send-lite.user.js` — thêm **một** hàm `releaseRunCarryover(where)`
+và **hai** điểm gọi. Không thêm lệnh gửi nào, không đổi phán quyết ✅/❌/⚠ của bất kỳ chat nào.
+
+---
+
+## 1. Vì sao phải làm cơ chế này, không phải "thêm vài dòng reset"
+
+Đếm trong chính file: **303 khai báo cấp module**; khối reset đầu lượt cũ (`logAllReset()` …
+`render()`, @13591–13760) dọn **47 sổ**; còn **80 biến khai trước nó không được chạm tới**.
+
+Trong 80 biến đó, phần lớn là hằng số/cache phải giữ. Nhưng **20 nhóm** là *trạng thái sống*
+quyết định lượt sau đi kênh nào và nhanh hay chậm. Ba cái nguy hiểm nhất, đo trên chính mã:
+
+| Biến | Dòng | Vì sao nguy hiểm |
+|---|---|---|
+| `sockRoute` | L7802 | **Không có lệnh xoá, không TTL.** `pageSocketUsable()` trả `false` khi `lostSock ≥ 2` ⇒ page bị né Socket **vĩnh viễn**. Hiện `lostSock` chỉ tăng từ hook test nên ngòi đã bị tháo — nhưng đó là may, không phải thiết kế. |
+| `socketLaneFloor` | L7470 | Chú thích cũ ghi thẳng *"cầu dao giữ tới hết phiên"*. Log 16:52 (7 073 chat) chốt `Socket/page limits cuối [16×1]` ⇒ cả lô sau chạy **1/24 cấu hình**. |
+| `convCtxCache` | L2755 | Cache `{ad_clicks, gid, fetched}` theo convId, **không có đường xoá nào trong file**. Chứa cờ `ctx-7-days` và global_id ⇒ lượt sau dùng lại phán đoán của lượt trước. |
+
+Danh sách đầy đủ 20 nhóm (kèm lý do từng cái) nằm ngay trong khối chú thích của
+`releaseRunCarryover()` — để lần sau không ai phải suy luận lại.
+
+---
+
+## 2. Cơ chế
+
+```
+releaseRunCarryover(where)     // ~40 dòng code, mọi nhóm đi qua wipe() có try/catch riêng
+   ├── ① sockRoute                 (né Socket vĩnh viễn)
+   ├── ②③④⑤ pageAckDeadAt / pageAckTimeoutRun / pageAckDeadProbeAt / pageLastAckWait
+   ├── ⑥ socketPageLaneCtl.fastOk/slowAck/noAckStreak
+   ├── ⑦ socketLaneFloor → SOCKET_LANE_MIN   (TÔN TRỌNG sàn người dùng đặt)
+   ├── ⑧ extSendCtl (openUntil/openStreak/timeoutStreak/fastStreak; GIỮ latSamples)
+   ├── ⑨ extSendLane → BUS_PARALLEL_EXT
+   ├── ⑩⑪⑫ gidBreaker / extTry1545 / apiBlockedPages  (3 cầu dao "đóng rồi không mở")
+   ├── ⑬ channelHints (+ HUỶ timer ghi trễ 400 ms)
+   ├── ⑭ pageBlockStreak / apiThreadBlockStreak
+   ├── ⑮ ctx7Retried / buLateRetryCount
+   ├── ⑯ uncertainReasonById / extMsgIdByConv
+   ├── ⑰ convCtxCache   ⑱ touchIdsByPage   ⑳ preBoundFbIds
+   └── ⑲ docIdStats / extLateStats / gidExtCtl / gidHttpCtl.coolUntil / batchSeedConv
+          / socketNoAckStreak / socketLastPublishAt / updatedGidConvSet / lastBgConvById
+          / ackLatSorted + ackLatPctCache
+```
+
+**Hai điểm gọi — cần cả hai, và đây là lý do:**
+
+| Điểm | Vị trí | Vì sao cần |
+|---|---|---|
+| Đầu lượt | trong `sendToAll`, ngay sau khối reset cũ, **trước** `warmUpSockets`/`BATCH_GET_GLOBAL_ID` | Lượt trước có thể bị F5 / đóng tab / bấm Dừng ⇒ **không bao giờ chạy được bước dọn cuối**. Đầu lượt là chỗ duy nhất bảo đảm "lượt mới luôn bắt đầu từ 0". |
+| Xong lượt | cuối `updateBatchSummaryUI()`, **sau khi** `flushBatchSummaryUI()` đã in bảng TỔNG HỢP | Để trạng thái không nằm lại khi người dùng không chạy lượt kế tiếp. Đặt **sau** bước in để không làm sai một con số nào trong báo cáo. **Có cổng "1 lần/lượt"** (`runCarryoverDoneSeq`) và chỉ chạy khi **thật sự xong**: `loopFinished` + `pending === 0` (hết cả kiểm chứng nền) hoặc `stopRequested`. |
+
+Cả hai lời gọi đều bọc `try/catch` riêng, và mỗi nhóm đi qua `wipe()` có `try/catch` riêng ⇒
+một nhóm lỗi không chặn nhóm khác, và dọn dẹp không bao giờ làm hỏng lượt gửi.
+
+---
+
+## 3. CỐ Ý **KHÔNG** dọn (xoá là đổi hành vi hoặc mất tin)
+
+| Giữ | Vì sao |
+|---|---|
+| `deliveredIds`, `finalFailedIds`, `uncertainIds`, `manualResendList/Ids/ById`, `pendingBg`, `sockVerifyPending`… | Sổ phán xử. Đã được dọn đúng ở khối @13591; dọn thêm **sau** khi chốt bảng sẽ làm sai số và có thể mở đường gửi lặp. |
+| `state.sentIds` / `SSB_SENT_IDS` | "Chat đã gửi" **phải** sống qua lượt — đó chính là tính năng chống gửi trùng. Đã có luật dọn riêng cuối `sendToAll`. |
+| `persistentGidMap`, `fbMsgCache`, `socketWarmPromises`, `socketReconnectPromises`, `batchGidPromises`, `batchGidFetchedPages`, `docPreloadSent/EverSent`, `docSeedPages`, `nameSearchEnabled`, `syncThreadIdTried` | Cache/promise **CHỈ ĐỌC**, có trần hoặc có TTL. Xoá chỉ làm lượt sau dò lại từ đầu (chậm hơn), không an toàn hơn. |
+| `ackLatRing` | Giữ qua lượt là **cố ý**: `LANE_CARRY_CLAMP` (@13621) dùng p95 lượt trước để quyết định hạ làn đầu lượt. Xoá là mất chốt an toàn đó. |
+| `extSendCtl.latSamples` | Độ trễ **thật** của Extension (trần 24 mẫu) nuôi `extTimeoutMs()`; xoá làm hạn chờ tụt về sàn 2,5 s oan. |
+| `socketFloorUserSet` | Sàn do người dùng đặt bằng `__botfakeSetSockPageFloor__` phải được tôn trọng. |
+
+---
+
+## 4. Nghiệm thu
+
+`npm test` → **601/601 ✓** (thêm **54** kịch bản; trước bản vá là 547).
+
+Test **chạy thật** hàm `releaseRunCarryover()` được trích nguyên văn từ userscript, trên một
+bộ trạng thái đã được "làm bẩn" (page `lostSock=3`, ACK chết, sàn tụt 16, Ext đang nghỉ 45 s,
+3 cầu dao đã đóng, 1 chat đã "thắng" Ext trong `channelHints`…), rồi đọc lại **từng biến**.
+
+Kiểm chứng test không "xanh rỗng" bằng **mutation** (sửa nguồn rồi chạy lại, đều ĐỎ đúng chỗ):
+
+| Mutation | Kết quả |
+|---|---|
+| bỏ dọn `sockRoute` | ✗ 2/600 đỏ |
+| bỏ lời gọi **cuối lượt** | ✗ 2/600 đỏ |
+| xoá `ackLatRing` (thứ cố ý giữ) | ✗ 2/600 đỏ |
+| bỏ huỷ timer `channelHints` | ✗ 1/601 đỏ |
+
+`npm run check` ✓. `scripts/pancake-send-stable.user.js` **không bị chạm** (đối chiếu md5 với
+bản trên origin: giống hệt) — `npm run check:stable` vẫn đỏ **có chủ ý** vì stable đứng ở bản base
+cũ, và `@version` của stable chỉ được so BASE trong `tools/test-verify.mjs`.
+
+---
+
+## 5. Số đo cần đọc ở log lô sau
+
+Mỗi lượt phải có **đúng 2 dòng** `🧼 Giải phóng lượt cũ` — một `(đầu lượt)`, một `(xong lượt)`
+hoặc `(dừng lượt)`. Dòng chỉ dài ~35 ký tự: `🧼 Giải phóng lượt cũ (xong lượt): 32 sổ`.
+
+> **Sửa lỗi W131 (log 18:12):** bản W131 gọi thẳng ở `updateBatchSummaryUI()` nên **mỗi lần bảng
+> tổng hợp vẽ lại** (mỗi ca ⚠→✅) là một dòng 🧼 ⇒ **22 dòng "cuối lượt"** cho cùng một lô 739 chat,
+> và lần dọn đầu tiên nổ khi còn **11 ca đang kiểm chứng nền**. Nay có cổng `runCarryoverDoneSeq`
+> (1 lần/lượt) + điều kiện `pending === 0` thay cho `pendingSend === 0`.
+
+Kiểm tiếp:
+
+1. **Lượt 2 không thừa kế:** `🧭 Chẩn đoán globalId` của lượt 2 phải có `ACK p50/p90` tính từ mẫu
+   của **chính lượt 2** (không phải số của lượt 1), và `chọn kênh: … Socket bị né` = **0**.
+2. **Sàn làn không dính:** dòng `🌊 WAVE … Socket/page cap` của lượt 2 phải bắt đầu ở `64–256`
+   (trừ khi người dùng tự đặt sàn — khi đó log ghi `(sàn tự đặt)`).
+3. **Ext không khởi đầu trong trạng thái nghỉ:** 15 giây đầu lượt 2 **không** có
+   `🧯 Extension … tạm ngừng bắn Ext`.
+4. **Không đổi tỉ lệ gửi:** ✅/⚠/❌ của lượt 2 phải tương đương lượt 1 cùng quy mô — nếu ✅ **giảm**
+   thì phải xem ngay, vì mọi thứ bị xoá đều là bộ nhớ *để dành*, không phải bộ nhớ *đã gửi*.
+
+---
+
+## 6. W200.132 — sửa hồi quy "gửi sót và gửi chậm" của W130/W131
+
+Người dùng chạy W131 rồi báo: *"bản này ảnh hưởng tới đường gửi, gửi sót và gửi chậm"*.
+**Đúng.** Lỗi nằm ở **luật dọn**, không phải ở ý tưởng dọn: W130/W131 xoá chung hai loại
+trạng thái khác hẳn nhau về bản chất.
+
+| Loại | Ví dụ | Đúng phải |
+|---|---|---|
+| **Bộ đếm TRONG LƯỢT** — chỉ có nghĩa trong một lô | `socketPageLaneCtl.fastOk`, `pageBlockStreak`, `ctx7Retried`, `buLateRetryCount`, `docIdStats`, `touchIdsByPage` | **XOÁ** mỗi lượt |
+| **Kiến thức về ĐƯỜNG TRUYỀN** — là kết quả đo, còn giá trị tới khi đường truyền đổi | `ackLatRing/Sorted`, `sockRoute.lostSock`, `pageAckDeadAt`, `socketLaneFloor`, `channelHints`, `convCtxCache` (phần tốt), `preBoundFbIds`, `extMsgIdByConv` | **GIỮ** (đã có TTL/đường tự hồi riêng) |
+
+### 6.1 Ba chỗ hỏng, kèm số đo
+
+**(A) `ackLatSorted` bị xoá nhưng `ackLatRing` được giữ — đây là chỗ chậm 2,0×.**
+
+```js
+// W131 xoá:  ackLatSorted.length = 0;  ackLatPctCache = null;
+// W131 giữ:  ackLatRing        (vì LANE_CARRY_CLAMP cần p95 lượt trước)
+```
+
+`sockAckP90()` đọc `latencyPctFromSorted()`, tức đọc `ackLatSorted` — **mảng vừa bị xoá**.
+Nhưng nó chỉ rơi vào nhánh "chưa đủ mẫu ⇒ 3 000 ms" khi `ackLatRing.length < 20`; ring thì
+vẫn đủ 1 000 mẫu ⇒ hàm trả **0**. Đo bằng cách trích nguyên văn các hàm thật từ userscript:
+
+```
+[trước khi dọn] p90 = 988 ms → hạn GIỮ SLOT = 2 964 ms
+[sau khi dọn W131] p90 = 0   → hạn GIỮ SLOT = 6 000 ms     ← ACK_HOLD_MIN_MS
+⇒ mỗi slot giữ lâu hơn 2,0× ⇒ phát lệnh chậm đi ~2,0×
+⇒ p95 = 0 (giả) nên rampAllowed() = true ⇒ làn leo 384 BẤT CHẤP p95 thật
+```
+
+Slot là **mẫu số của tốc độ**. Và `rampAllowed()` thấy `p95 = 0` nên cho nới làn vô điều
+kiện — đúng cái bẫy mà chú thích `@7685` đã ghi: p95 cao mà vẫn nới làn ⇒ dồn ACK ⇒ sập lô.
+Ca ACK về muộn hơn hạn chờ bị chấm `noack` → kiểm chứng nền → không kịp trả lời trước khi
+chốt bảng ⇒ **⚠ "không rõ"** — đúng hình dạng "gửi sót" người dùng thấy.
+
+> Trạng thái đó là **nửa vời**: xoá mảng dùng để tính phân vị mà giữ cửa sổ mẫu. Hoặc giữ cả
+> hai, hoặc xoá cả hai. W132 **giữ cả hai** — mẫu ACK là độ trễ của *kênh*, không phải phán
+> quyết của chat nào, nên không có lý do gì để nó "của lượt trước".
+
+**(B) `socketLaneFloor` bị kéo về 64 ở mọi lượt.** Sàn này chỉ bị hạ bởi cầu dao no-ACK
+(25 ca liên tiếp) — tức *bằng chứng kênh ACK đang chết*. Ép về 64 đầu lượt = bắn lại đúng
+25 ca no-ACK đầu tiên để **học lại điều vừa biết**. W132: `p95` khoẻ (≤ 2 200 ms) ⇒ hạ sàn cũ
+về 64 như W130 muốn; `p95` xấu ⇒ **giữ** sàn và ghi log. Sàn do người dùng đặt vẫn tuyệt đối
+không bị đụng.
+
+**(C) `convCtxCache` bị xoá sạch.** Lượt sau `ensureConvCtx()` phải gọi lại `/messages`
+(~150–800 ms/chat qua `ctxFetchLane` 48 làn) cho những chat **vừa gửi xong**. W132 chỉ xoá
+entry **hỏng**: chưa `fetched`, còn `inflight` (promise của lượt cũ — giữ là treo), hoặc có
+`httpState`/`httpError` (429/5xx).
+
+Thêm ba chỗ cùng loại: **(D)** `channelHints` — xoá là mất ký ức "chat này đi Ext thì nhanh",
+lô nhỏ quay lại dò Socket `getBusinessWSContext + sendInitMessages` (~3 s); **(E)**
+`preBoundFbIds` (TTL 180 s, xoá sau lần dùng đầu) và `extMsgIdByConv` (nguồn id **duy nhất**
+cho `rescue_mode_inbox` lấy tin từ FB về) — xoá là bỏ đúng thứ đang chống sót; **(F)**
+`gidHttpCtl.coolUntil` — đặt 0 khi đang trong cơn 429 ⇒ đâm tiếp vào API đang chặn.
+
+### 6.2 Sửa cổng "cuối lượt" của W131
+
+W131 đòi `cEnd.pending === 0`, tức **cả kiểm chứng nền xong**, trong khi `markSendIdleIfSettled()`
+chỉ chờ `pendingSend`. Ca ⚠/kiểm chứng hàng trăm giây ⇒ `pending > 0` suốt ⇒ **cổng không bao
+giờ chạy** ⇒ phần lớn lô không có dòng 🧼 "xong lượt" (trái yêu cầu). Ngược lại ở lô lớn,
+`pending` chạm 0 trong khoảnh khắc giữa hai đợt kiểm chứng ⇒ dọn **sớm** ⇒ ACK muộn về sau khi
+đã dọn ⇒ chấm sai ⇒ ⚠ oan.
+
+W132: thứ chặn dọn phải là thứ **đang chạy thật** — `pendingSend === 0` **và**
+`tailBusy = pendingBg > 0 || buRetryTimer rỗng === false || sendLanesBusy()`. Bấm **Dừng** thì
+dọn ngay (người dùng muốn dừng, không chờ đuôi).
+
+### 6.3 Log: đúng 1 dòng/lượt, và số in ra là số thật
+
+```
+🧼 Giải phóng lượt cũ (xong lượt): 20 dọn · 9 giữ
+🧼 Giải phóng lượt cũ (xong lượt): 20 dọn · 9 giữ · sàn 32→64
+```
+
+Lượt chạy trọn vẹn in **một** dòng ở cuối. Lượt kế tiếp gọi lại ở đầu (phòng F5/bấm Dừng) với
+`quiet = true` khi biết chắc lượt trước đã dọn (`runCarryoverDoneSeq === runSeq - 1`) ⇒ **không
+in thêm dòng rỗng**. Số đầu là số nhóm **thực sự đã chạy** (W131 in hằng số `32` vì `wipe()`
+đếm cả nhóm rỗng), số sau là số sổ **giữ lại**.
+
+### 6.4 Nghiệm thu
+
+| Kiểm tra | Kết quả |
+|---|---|
+| `npm test` | **605/605 ✓** (thêm 1 kịch bản: `quiet` ⇒ 1 dòng 🧼) |
+| `npm run check` | ✓ |
+| `npm run check:stable` | ✗ **đúng chủ ý** (stable không bị chạm) |
+| Mutation — xoá lại `ackLatSorted` | ✗ **4/605 đỏ** |
+| Mutation — bỏ cổng `p95` khi hạ sàn | ✗ 1/605 đỏ |
+| Mutation — xoá cả `convCtxCache` (kể cả entry tốt) | ✗ 1/605 đỏ |
+| Mutation — trả cổng cuối lượt về `pending === 0` | ✗ 2/605 đỏ |
+| Mutation — xoá `channelHints` | ✗ 2/605 đỏ |
+| Mutation — bỏ cờ `quiet` | ✗ 1/605 đỏ |
+
+### 6.5 Đọc gì ở log lô sau để biết đã hết sót/chậm
+
+1. `🧭 … ACK p50/p90` của lượt **2** phải là số **thật** (không phải `0`) — nếu ra `0` thì
+   phân vị lại bị xoá: dừng lại đọc mục 6.1(A).
+2. Dòng `🔔 CỬA SỔ NGHE ACK: giữ slot …ms` của lượt 2 phải ≈ `3 × p90 lượt trước`, **không**
+   phải 6 000 ms (6 000 = dấu hiệu p90 đang bị đọc thành 0).
+3. `📡 SOCKET … bỏ nới lane N lần` phải > 0 khi p95 cao — `0` nghĩa là `p95` đang bằng 0 giả.
+4. `🧼` xuất hiện **đúng 1 dòng** cho mỗi lượt (kể cả khi chạy liền nhiều lô nhỏ).
+
+---
+
+## 7. Đo tốc độ từ file HAR — `tools/har-latency.mjs`
+
+**Rút gọn HAR trước khi gửi/đọc — `tools/har-slim.mjs`** (mới): giữ đúng các trường cần đo
+(host, giao thức qua pseudo-header, `blocked`/`wait`/`receive`, status, thân body đã lọc) và
+xuất **JSONL 1 dòng/request**. Đo được: `send400.har` **17,2 MB → 210 KB** (584 dòng).
+
+```
+node tools/har-slim.mjs send400.har --only messages --out send400-slim.jsonl
+```
+
+Dùng khi cần gửi HAR cho người khác đọc, hoặc khi HAR 18 MB không mở nổi.
+Không dùng `har-slim` để kết luận tốc độ — việc đó là của `har-latency`.
+
+Câu hỏi cần trả lời mỗi khi người dùng báo chậm: **chậm vì phản hồi server, hay vì máy tự
+chờ?** Hai nguyên nhân dẫn tới hai cách sửa khác hẳn nhau, nên tách bằng số trước khi sửa.
+
+```bash
+node tools/har-latency.mjs test123.har          # báo cáo đầy đủ
+node tools/har-latency.mjs test123.har --only messages --top 5
+```
+
+Ba nhóm số (đọc mục 1 trước, nó quyết định mọi thứ):
+
+1. **Chia nguồn gốc thời gian** — `Σ wait` (chờ server) · `gaps` (không có lệnh nào đang bay)
+   · `blocked` (trình duyệt xếp hàng). `gaps` cao ⇒ phía máy tự bỏ thời gian ra (nhịp wave,
+   chờ ACK, chờ lane) ⇒ tăng làn/bỏ nhịp mới nhanh; server **không** phải thủ phạm.
+2. **Phản hồi theo endpoint** — p50/p90/max của `wait`, xếp theo *tổng* thời gian chờ.
+3. **Độ song song** — p50/p90/max số lệnh đang bay. p50 = 1 ⇒ tuần tự hoá, thêm làn vô nghĩa.
+
+Ví dụ trên HAR có sẵn trong repo (đo thật, không suy đoán):
+
+| File | wait server | gaps (máy tự chờ) | song song p50/max | Kết luận |
+|---|---|---|---|---|
+| `guianh1.har` | 3,8 s **9,3 %** | **37,9 s 91,5 %** | 2 / 7 | server nhanh (p50 66 ms) — **máy chờ** |
+| `batmesss.har` | **125,5 s 85,5 %** | 50,3 s 34,3 % | 3 / 15 | server chậm thật (p90 1,0 s, max 6,6 s) |
+
+⇒ Cùng là "chậm" nhưng hai nguyên nhân trái ngược. **Phải đo trước khi sửa.**
+
+---
+
+## 8. W200.133 — vì sao "1–2 ngày nay tự nhiên gửi chậm hẳn": 429 ở khâu bind ảnh
+
+Nguồn: **một log thật** (lô 1916 chat, 75,3 s) + console của cùng lượt. Không suy đoán.
+
+### 8.1 Ba con số chỉ thẳng vào nút cổ chai
+
+```
+[13:53:33] ⚡ PHÁT 1916 lệnh / 75.3s = 25.44/giây · đuôi xác nhận 25.3s
+[13:53:33] 📷 bind fbId: 2 226 ca · TB 2 915 ms/ca · max 8 482 ms · lỗi 0
+[13:53:33] 🧷 PRE-BIND ẢNH: 3832 lần bind ngoài slot · tường 53 079 ms
+[13:53:33] 🧭 dò gid 418 ca · TB 5 383 ms (lượt 2: 139 ca / TB 14 136 ms) · Ext p90 0ms → timeout 7000ms
+console  : POST /contents/facebook?is_reusable=false&async=false  429 (Too Many Requests)  × rất nhiều
+```
+
+**Tường PRE-BIND 53 079 ms trong một lô 75 300 ms** — 70 % thời gian lô nằm ở khâu chuẩn bị ảnh,
+không phải ở khâu gửi. Mỗi ca bind 2,9 s (cá biệt 8,5 s) vì endpoint trả **429**.
+
+### 8.2 Nguyên nhân gốc trong mã
+
+`photoUploadLane = makeLane(PHOTO_UPLOAD_LANE)` — **làn phẳng 192, không `setLimit`**:
+
+- không có `coolUntil` ⇒ 192 luồng cùng bị 429, cùng ngủ riêng, cùng lao lại;
+- `retryAfterMs(res, 350*attempt)` cho ngủ tới **15 000 ms** ⇒ một luồng ngủ 15 s trong khi 191
+  luồng khác vẫn đập, nên "nghỉ" không có tác dụng điều tiết;
+- 429 **không được đếm ở bất kỳ đâu** ⇒ không thể nghiệm thu, chỉ thấy trong console.
+
+So sánh: đường dò globalId đã có `gidHttpCtl` (nghỉ chung + co làn) từ lâu. Đường ảnh thì chưa.
+
+### 8.3 Ba bản sửa
+
+| # | Sửa | Chỗ | Trước | Sau |
+|---|---|---|---|---|
+| 1 | Làn ảnh thành **làn thích ứng** `makeAdaptiveLane(192, 16, 192)` | `photoUploadLane` | phẳng 192 | co được, sàn 16, trần giữ 192 |
+| 2 | **Bộ điều tiết 429** dùng chung: `photoUpCtl { coolUntil, backoff, bad429N }` + `waitPhotoUpCooldown()` trước mỗi lần thử + `notePhotoUpResult()` | chỗ bind ảnh | không có | 429 ⇒ nghỉ chung (tối đa 4 000 ms/lần, backoff ×6) + co làn ÷2; 8 ca nhanh ⇒ hồi +8 |
+| 3 | `extTimeoutMs()`: **chưa có mẫu ⇒ 2 500 ms**, không phải 7 000 | `extTimeoutMs` | `p90 > 0 ? p90*3 : 7000` | `!(p90>0) → 2 500` |
+
+Sửa thêm một **lỗi đếm**: `waveDiag.preBindN++` bị cộng ở **hai chỗ** (`ensurePreBind` @5635 và
+`bindPhotoForConv` @5667) ⇒ log in `3832 lần` cho lô **1916** chat, luôn gấp đôi. Bỏ dòng ở
+`ensurePreBind`; nay cộng đúng **một lần** ở chỗ bind thật.
+
+### 8.4 Vì sao KHÔNG sửa những chỗ còn lại
+
+| Ứng viên | Số đo phản bác |
+|---|---|
+| Nới `ACK_HOLD_CEIL_MS` 6 000 (p90 8 108) | 265 ca hết hạn, **265/265 về muộn đều là "FB từ chối", 0 ca cứu được ✅** ⇒ nới trần chỉ giữ slot lâu hơn, không đổi kết quả một ca nào (đúng chú thích v1.92.63 đã ghi). |
+| Tăng làn Socket | `Socket/page limits cuối [256×1]` — **đã ở trần**, tăng nữa vô nghĩa. |
+| Sửa `rampAllowed()` | `bỏ nới lane 0 lần` ⇒ cổng đó **không hề được gọi** (`fastAckMs` 2 502 ms, gần như không ca ACK nhanh ⇒ `fastOk` không đạt 20). Vấn đề không nằm ở ngưỡng. |
+| Cắt pacing | Đã có `PHÁT 25,44/giây` với đuôi 25,3 s; nút cổ chai là bind ảnh, không phải nhịp phát. |
+
+### 8.5 Nghiệm thu
+
+```
+npm test          ✓ 634/634 (thêm 29 kịch bản W133)
+npm run check     ✓
+check:stable      ✗  (đúng chủ ý — scripts/pancake-send-stable.user.js không đụng)
+mutation ×7       ĐỎ 100 % (co làn · coolUntil · ext nguội · đếm preBindN · chờ cooldown · làn phẳng · hồi làn khi chậm)
+```
+
+Test W133 chạy **thật** `notePhotoUpResult` và `extTimeoutMs` (không chỉ so regex): 192→96→48→…→16 khi
+429 liên tiếp, 16→24 khi 8 ca nhanh, **không** hồi khi ca chậm >4 s, lỗi 400 **không** co làn.
+
+### 8.6 Số đo cần đọc ở lô sau
+
+Dòng `📷 bind fbId` nay có thêm đuôi:
+
+```
+📷 bind fbId: N ca · TB X ms/ca · max Y ms · lỗi Z · 429×K · nghỉ T ms · làn 192→L
+```
+
+- `429×0` ⇒ server khoẻ, bộ điều tiết không phải can thiệp.
+- `429×K > 0` **và** `L < 192` ⇒ cơ chế đã hoạt động. Nếu `K > 0` mà `L = 192` ⇒ làn không co được (lỗi).
+- So với bản W132 cùng cỡ lô: **`TB bind` phải tụt từ 2 915 ms**, **`tường PRE-BIND` tụt từ 53 079 ms**,
+  **`🧷 PRE-BIND ẢNH: N` phải bằng đúng số chat có ảnh** (hết gấp đôi), **`dò gid lượt 2` TB tụt từ 14 136 ms**.
+
+---
+
+## 9. W200.124 — vì sao gửi chậm: **edge trả HTTP/1.1**, không phải Pancake chậm
+
+### 9.1 Số đo (5 HAR + console log ngày 2026-12-01, đo bằng DevTools, không suy đoán)
+
+| file | ngày | n gửi | kết nối TCP | `blocked` p50 | `wait` p50 | cùng bay max | giao thức | IP |
+|---|---|---|---|---|---|---|---|---|
+| tinnhanthread | 10-28 | 24 | **1** | **2 ms** | — | 19 | h2 | 203.171.22.30 |
+| send50 | 12-01 11:21 | 4 | 4 | 5 ms | 448 ms | 4 | h1.1 | 113.20.119.41 |
+| send100 | 12-01 | 5 | 5 | 3 ms | 374 ms | 5 | h1.1 | — |
+| send | 11-24 | 51 | 9 | **16 676 ms** | 944 ms | 7 | h1.1 | 113.20.119.x |
+| send400 | 12-01 10:40 | 143 | **6** | **16 876 ms** | 1 071 ms | **7** | h1.1 | 203.205.11.134 |
+
+Dấu hiệu phân biệt (HAR của Chrome **không ghi** `httpVersion`): header `Connection` /
+`Transfer-Encoding` **bị cấm trong HTTP/2** ⇒ có mặt = HTTP/1.1, vắng cả hai = HTTP/2.
+`203.205.11.134` xuất hiện ở **cả hai** (10-17 h2, 12-01 h1.1) ⇒ **cùng server, khác giao thức**.
+
+> **SỬA LẠI (2026-11-11):** kết luận "không phải Pancake hạ cấp" ở trên là **SAI**. Đo lại toàn bộ
+> 25 HAR bằng **pseudo-header `:authority`** (chỉ HTTP/2 mới có) cho thấy `pancake.vn` **từng trả
+> h2** (10-17 → 11-14) rồi **hạ xuống h1.1** (11-24 → 12-01) trên **cùng các IP**
+> `203.171.22.30` / `203.205.11.134` / `113.20.119.29`, trong khi `content.pancake.vn` **vẫn h2**.
+> Chi tiết: `docs/DOI-SOAT-0.5.62.md` §4 và §6.
+
+### 9.2 Cơ chế
+
+`blocked` = thời gian request **xếp hàng trong Chrome**, chưa hề gửi đi.
+`wait` = thời gian **server** thật xử lý.
+
+```
+blocked ≈ (số làn ÷ 6) × wait        # 6 = trần kết nối/cùng host của Chrome với HTTP/1.1
+send400 : 96 ÷ 6 = 16 lượt × 1 071 ms ≈ 17 136 ms   |  đo được 16 875 ms
+send    : 51 ÷ 6 = 8,5     × 944 ms   ≈ 8 024 ms   |  đo được 16 675 ms (9 kết nối, kèm 429 + thử lại)
+```
+
+⇒ **Pancake không chậm** (server ~1 000 ms). Chậm là do script mở **96 làn** trong khi
+Chrome chỉ có **6 ống**. Tăng làn trên 6 với HTTP/1.1: **không nhanh hơn**, chỉ tăng `blocked`.
+
+Đổi DNS `8.8.8.8` **không cứu được** (đã thử): chọn giao thức là của edge/CDN, không phải DNS.
+
+### 9.3 Bản vá (điều tiết, không thêm đường gửi)
+
+| thành phần | việc |
+|---|---|
+| `HTTP1_MAX_CONNECTIONS = 6` | hằng trần kết nối HTTP/1.1 |
+| `apiProtoCtl` | đếm mẫu h2 / h1.1, `blocked` TB/max, `wait` TB |
+| `noteApiProtocol()` | đọc `nextHopProtocol` + `startTime/requestStart/responseStart` từ **Resource Timing** — đúng ba trường HAR thiếu |
+| `applyApiProtoCap()` | ≥ 8 mẫu: h1.1 trội ⇒ `apiSendLane.setLimit(6)`; h2 trội ⇒ mở về 96 |
+| `makeLane().setLimit/getLimit` | trần động, mặc định = `parallel` ⇒ hành vi cũ giữ nguyên 100 % |
+| dòng `🔌 GIAO THỨC` | in giao thức, `blocked` TB/max, `server` TB, làn hiện tại |
+
+Chỉ đổi **số làn**, không đổi thứ tự kênh, không đổi phán quyết ✅/❌/⚠ của bất kỳ chat nào.
+
+### 9.4 Cách đọc dòng log nghiệm thu
+
+```
+🔌 GIAO THỨC: h2 0 · http/1.1 143 · blocked TB/max 3 210/16 875ms · server TB 1 013ms · làn API 6 (kẹp 6) · trần h1.1 6
+```
+
+| thấy gì | nghĩa |
+|---|---|
+| `http/1.1` trội + `làn API 6 (kẹp 6)` | bản vá **đã bắt đúng**; `blocked max` phải tụt mạnh so với 16 875 ms |
+| `h2` trội + `làn API 96` | edge đã trả h2 ⇒ **không kẹp**, giữ tốc độ tối đa (đúng) |
+| `chưa có mẫu` / `kẹp 0` | chưa đủ 8 request ⇒ chưa kết luận, vẫn 96 làn (không bóp oan) |
+| `server TB` lớn (≫ 1 000 ms) | lúc đó mới là **Pancake chậm thật** — khác hẳn `blocked` lớn |
+
+### 9.5 Sửa lại con số cũ (đo lại ngày 2026-11-11)
+
+| chỗ | ghi cũ | **đúng** | vì sao sai |
+|---|---|---|---|
+| bảng 9.1 dòng `send` | cùng bay max **51** | **7** | 51 là *tổng số lệnh*, không phải số đang bay |
+| bảng 9.1 dòng `send400` | cùng bay max **96** | **7** | 96 là *số làn cấu hình*, không phải số đang bay thật |
+| bảng đối chiếu 25 HAR | `guicau` 10,0 tin/s | **bỏ** | `guicau.har` **không có lệnh gửi tin nào**: 129 `fill_admin_name` + 155 `contents/facebook` |
+
+Đo lại bằng bộ lọc chặt (`POST`, `…/conversations/<id>/messages`, body có `reply_inbox`):
+
+| HAR | ngày | n | wall | tin/s | `wait` p50 |
+|---|---|---|---|---|---|
+| tinnhanthread | 10-28 | 24 | 2,2 s | **10,7** | 912 ms |
+| send100 | 12-01 | 5 | 0,6 s | 7,9 | 374 ms |
+| send50 | 12-01 | 4 | 0,6 s | 7,2 | 448 ms |
+| send400 | 12-01 | 143 | 28,0 s | ~~5,1~~ **3,24** (xem §9.8) | 1 071 ms |
+| send | 11-24 | 51 | 12,9 s | 4,0 | 944 ms |
+
+Đối soát source extension `0.5.62_0/`: **`docs/DOI-SOAT-0.5.62.md`**.
+
+Phân tích đầy đủ "nếu buộc phải đi HTTP/1.1 thì còn đạt tốc độ nào" — trần 6 ống, `wait` theo tải,
+3 chỗ lãng phí, và vì sao chỉ Socket mới vượt được: **`docs/HTTP1-TOC-DO.md`**.
+
+**Nghiệm thu:** chạy 1 lô ≥ 100 tin, đọc `blocked max`. Trước: **16 876 ms**. Sau: phải **< 50 ms**
+(tương đương `send50.har` = 5 ms). Nếu `blocked` vẫn lớn mà `làn API 6 (kẹp 6)` ⇒ có nguồn thứ hai
+cùng mở kết nối tới `pancake.vn` (tab khác / Extension), phải đóng lại rồi đo lại.
+
+### 9.6 W200.124b — vì sao bản đo W124 ra **0 mẫu** (đã tìm ra, có mã + số)
+
+Log lô thật 17 790 chat (19:49–19:54, build W200.124) in ra:
+
+```
+🔌 GIAO THỨC: chưa có mẫu · blocked TB/max 0/0ms · server TB 0ms · làn API 96 · trần h1.1 6
+```
+
+`làn API 96` chứng minh `applyApiProtoCap()` **không hề kẹp** (đúng như thiết kế khi thiếu mẫu), tức
+bản vá **chưa từng có tác dụng**. Nguyên nhân nằm ở chính bộ đo, không phải ở mạng:
+
+```js
+// noteApiProtocol() — TRƯỚC khi sửa
+const now = Date.now();                            // epoch ≈ 1,79e12
+...
+if (now - (en.responseEnd || 0) > 3000) continue;  // responseEnd TƯƠNG ĐỐI từ lúc mở tab
+```
+
+`startTime / requestStart / responseStart / responseEnd` của Resource Timing là số mili-giây
+**tương đối so với `performance.timeOrigin`** (ĐÚNG spec), còn `Date.now()` là epoch. Hiệu hai đại
+lượng khác gốc luôn ≈ 1,79e12 > 3000 ⇒ **mọi entry bị `continue` bỏ**, hàm chưa từng chạy tới phần đếm.
+Đo lại bằng `node`:
+
+```
+Date.now()        = 1796129951791
+entry.responseEnd = 12345.6
+now - responseEnd = 1796129939445  ⇒ > 3000 ⇒ BỊ BỎ
+```
+
+Vì sao test **xanh mà vẫn sai**: test cũ cho entry giả `responseEnd = Date.now()` — tức giả lập trái spec,
+nên nó không bao giờ chạm tới lỗi. Đây là lần thứ hai cùng một kiểu sai: test dựng theo giả định của người
+viết chứ không theo dữ liệu thật.
+
+**Ba thay đổi (chỉ đo, không đụng đường gửi):**
+
+1. So mốc bằng đồng hồ **cùng gốc**: `performance.now()` (fallback: `Date.now()` nếu trình duyệt thiếu).
+2. Thêm `apiProtoCtl.seen` — số entry `/messages` **đã đọc được**. In vào dòng `🌐 API NỀN`:
+   `· entry <n>`. `entry 0` = bộ đo vẫn bị chặn ⇒ **không được** đọc là "hết chặn".
+   Dòng giao thức cũng đổi thành `chưa có mẫu (entry N)`.
+3. Test: giả lập đúng spec (`performance.now()` + `instant` tương đối), thêm 3 kịch bản hồi quy
+   `[W124b]`. Đột biến ngược (trả lại `Date.now()`) làm **10/414 test ĐỎ** — chứng minh test bắt được lỗi.
+
+Đã loại trừ nghi vấn khác bằng mã: userscript chạy **`world: MAIN`** (manifest `content_scripts`), cùng
+world với `fetch` của trang ⇒ `performance.getEntriesByType('resource')` **thấy** request. Không có Worker
+nào thực hiện lệnh gửi (404 không có trong mã đường gửi). Cũng không phải cửa sổ 3 s quá hẹp: request
+`fetch TB 11 444 ms` vẫn kết thúc **trước** lúc `noteApiProtocol()` được gọi ngay sau `await` của nó.
+
+**Nghiệm thu lô sau (bắt buộc đủ 2 điều kiện mới được kết luận):**
+
+| dòng log | nghĩa |
+|---|---|
+| `· entry 0` | bộ đo **vẫn hỏng** ⇒ bản vá chưa nghiệm thu được, đừng tin `trần h1.1 6` |
+| `entry ≥ 8` + `http/1.1` trội + `làn API 6 (kẹp 6)` | bản vá **chạy đúng**; đọc `blocked max`, phải < 50 ms |
+| `entry ≥ 8` + `h2` trội + `làn API 96` | edge trả h2 ⇒ **không kẹp** (đúng, giữ tốc độ) |
+
+### 9.7 W200.125 — "gửi 10k nhanh, gửi 600 lâu": đo được nguyên nhân
+
+Đối chiếu **30 lô thật** trong bộ log 16-11 → 22-11 (tổng 0,5–15 336 chat), đo bằng đồng hồ
+trong log chứ không bằng cảm giác:
+
+| lô (chat) | kênh | ms/chat |
+|---|---|---|
+| 941 | 211 Socket | **3,3** |
+| 1 694 | 473 Socket | **3,5** |
+| 6 676 | 99 % Socket | **3,8** |
+| 15 336 | 98 % Socket | **9,8** |
+| 90 | **85 API + 4 Socket** | 2,2 |
+| 8 249 | 99,6 % Socket | 61,6 |
+| 12 020 | 99,6 % Socket | 60,6 |
+
+Ba lô nhanh nhất nằm ở **941–6 676 chat**; hai lô chậm nhất (54–68 ms/chat) đều đi Socket.
+Cùng 6 920 chat có lúc 6,8 ms/chat, lúc 13 ms/chat ⇒ **cỡ lô không phải biến số**. Hai biến số thật:
+
+**① Chi phí cố định của lượt (chỉ đau ở lô nhỏ).** Trước wave đầu có **hai việc chạy nối tiếp**:
+
+```
+12:34:07  🔌 Chờ Socket báo sync (thức ngay khi xong, không có hạn chờ cứng)…   ← lượt này 12 s
+12:34:19  🌊 Wave 1/3 — qua cổng 837/1000 sau 10037ms
+```
+
+`waitSocketsReadyForSend` có **lưới chống treo 8 000 ms** (`SOCK_SYNC_HANG_GUARD_MS`) và đo được
+**12 s** ở lô 2 411 chat. Thời gian này **không nằm trong dòng "Phát lệnh"** nên trước đây vô hình:
+12 s chia cho 10 000 chat = 1,2 ms/chat; chia cho 600 chat = **20 ms/chat**.
+
+**② Lô nhỏ rơi vào làn API (HTTP/1.1).** Log 90 chat: `[API: 85 · Socket: 4]` = **96 % API**.
+Mã: `isSmallBatch = total <= 20` ⇒ Socket chưa ấm thì đi Ext/API; và khi chat đã biết chắc thiếu
+`global_id`, `ctx.apiNoGidFirst = true` đưa `api` lên **đầu** thứ tự kênh (dòng 8316). Làn API =
+HTTP/1.1 ⇒ trần 6 ống.
+
+**Đã sửa (chỉ ĐO, không đổi kênh nào, không thêm lệnh gửi):**
+
+1. `apiProtoCtl.since` = mốc bấm gửi. Bộ đo giao thức chỉ nhận request **bắt đầu sau** mốc này
+   ⇒ **không bao giờ kẹp làn bằng mẫu của lượt trước**. Luật 3 s cũ (mẹo) vẫn giữ cho ca thiếu mốc.
+2. `apiProtoSnapshot()` — hàm trả về trần làn API **thật đang áp** (`cap`) cùng `blocked`/`wait`,
+   để test đọc được số chứ không phải suy từ log.
+3. Dòng `🌊 WAVE` in thêm: `khởi động sync <ms> · kênh đầu <api|ext|socket> · tới lệnh đầu <ms>`.
+   Đây là hai con số để chứng minh nguyên nhân ① và ② ở lô sau.
+
+**Nghiệm thu lô nhỏ (~600 chat):**
+
+| thấy gì | nghĩa |
+|---|---|
+| `khởi động sync 0ms` | Socket đã ấm sẵn ⇒ chi phí ① không có, chậm là do chỗ khác |
+| `khởi động sync` lớn (2–8 s) | đúng nguyên nhân ①: **lô nhỏ bị chia cho ít chat** |
+| `kênh đầu api` | lô sẽ đi HTTP/1.1 ⇒ đọc tiếp `entry` + `làn API` ở dòng `🌐 API NỀN` |
+| `kênh đầu socket` | đi WebSocket ⇒ phải nhanh (3–4 ms/chat như các lô 941–6 676) |
+
+**Chưa sửa (cần số trước):** giảm lưới chờ sync, và đổi `apiNoGidFirst` để lô nhỏ thử Socket
+trước. Cả hai đều **đổi kênh gửi** ⇒ phải có số của lô nhỏ trước, tránh đổi mù.
+
+### 9.8 `send400.har` đọc lại — **rút lại số "5,1 tin/s"**, và trần 6 ống đã hiện rành rành
+
+Đo lại toàn bộ file bằng `tools/har-latency.mjs` (mới thêm, để mọi số dưới đây tái lập được):
+
+```
+node tools/har-latency.mjs send400.har
+📄 send400.har  (143 lệnh gửi)
+⏱ phát xong 26,2s · chốt hết 44,1s · 3.24 tin/s
+🔌 ĐỒNG THỜI THẬT TRÊN DÂY (đã trừ xếp hàng): 6 request
+   blocked   p50 16.875,7ms · p90 17.095,3ms · max 17.452,2ms
+   wait      p50 1.071ms · p90 1.338,4ms · max 2.026,5ms
+   receive   p50 1,3ms · p90 2,1ms · max 8,6ms
+🧮 96 lệnh đầu: blocked TB 16.912,9ms · wait TB 1.117,5ms
+   ⇒ (96 ÷ 6) × wait 1.117,5ms = 17.879,3ms  (so với blocked TB 16.912,9ms)
+📈 TRẦN theo wait: 6 ống ÷ 1.116,5ms = 5.37 lệnh/s  (thực đo 3.24)
+🌐 giao thức: h2 0 · http/1.1 143
+```
+
+**Rút lại:** số cũ "send400 = 5,1 tin/s" là **nhịp PHÁT**, không phải tin/s chốt. Đo đúng:
+
+| cách đo | số |
+|---|---|
+| nhịp phát (26,2 s) | 5,47 lệnh/s |
+| **chốt hết (44,1 s)** | **3,24 tin/s** |
+
+Số 5,1 cũ nằm giữa hai số này vì mẫu số lấy mốc phát cuối chứ không phải mốc chốt cuối.
+
+**Điều quan trọng hơn — bốn số khớp nhau, chứng minh trần 6 ống là THẬT và ĐÃ có hiệu lực:**
+
+| đo | số | nếu đúng 6 ống thì phải bằng |
+|---|---|---|
+| đồng thời thật trên dây (trừ `blocked`) | **6** | 6 |
+| `blocked` TB của 96 lệnh đầu | 16 913 ms | (96 ÷ 6) × `wait` 1 118 = **17 879 ms** |
+| nhịp phát thực | **5,47**/s | 6 ÷ 1,117 s = **5,37**/s |
+| 143 tin × (1 ÷ 6 ống) × 1,1 s | 26,2 s | đúng bằng wall phát đo được |
+
+⇒ **Chrome đã tự xếp hàng ở 6 ống từ trước khi bản vá ra đời.** Nên hệ quả phải nói thẳng:
+
+1. **Kẹp làn API 96 → 6 KHÔNG làm nhanh hơn một giây nào.** Ống đã là 6; kẹp chỉ đổi chỗ xếp
+   hàng từ *trong Chrome* sang *trong script*. Giá trị thật của nó chỉ là: không giữ 96 Promise
+   cùng lúc (đỡ bộ nhớ) và không để request nằm chờ quá lâu tới mức bị timeout 30 s cắt ngang.
+2. **Trần tốc độ trên HTTP/1.1 = 6 ÷ `wait`.** Muốn nhanh hơn chỉ có 3 đường: giảm `wait`
+   (server, không làm được), giảm số vòng request cho mỗi tin (đã là 1), hoặc **không dùng HTTP**
+   — tức là Socket/WebSocket.
+3. **Vì sao "600 con lâu":** 600 tin trên HTTP/1.1 = 600 ÷ 5,37 = **112 s là SÀN**, không có
+   cách nào nhanh hơn dù làn đặt 6 hay 96. Cùng 600 tin đi Socket là vài giây. Lô lớn không
+   chậm vì nó lớn — nó **được** đi Socket, còn lô nhỏ bị rơi vào làn API (log 90 chat: 96 % API).
+
+**Ghi chú về `_blocked_queueing`:** giá trị này trong file chỉ **2,8 ms** trong khi `blocked`
+= 16 069 ms. Đừng dùng `_blocked_queueing` để kết luận "không xếp hàng" — với HTTP/1.1 nó
+không phản ánh thời gian chờ ống.
+
+### 9.9 W200.126 — lô 611 chat (12-01 20:35, W200.125): lỗi THỨ BA của bộ đo, và Ext hỏng
+
+Log đọc được: **611 chat · phát 72,4 s · chốt 118 s · 529 OK (86,6 %) = API 494 · Socket 35 · Ext 0**.
+Hai dòng đáng chú ý:
+
+```
+🔌 GIAO THỨC: chưa có mẫu (entry 0) · blocked TB/max 0/0ms · làn API 96
+🌐 API NỀN: fetch 576/576/576 · HTTP status [200×474] · queue wait TB/max 36 814/90 518ms
+           · fetch TB/max 16 601/20 026ms · fetch p50 17 835ms
+```
+
+#### (a) Vì sao `entry 0` lần nữa — lỗi thứ ba, không phải lỗi đồng hồ
+
+Resource Timing buffer của Chrome mặc định **250 entry**. Lô 611 chat có **576 request
+`/messages`** ⇒ khi hỏi `getEntriesByType('resource')`, 576 entry đó **đã bị đẩy khỏi buffer**,
+chỉ còn entry JS/CSS ⇒ regex `/messages` không khớp ⇒ `seen = 0`. Đã sửa lỗi đồng hồ ở W124b
+và lỗi mẫu-cũ ở W125 mà vẫn 0, vì **gốc không nằm ở điều kiện lọc**.
+
+Sửa: `PerformanceObserver({ type: 'resource', buffered: true })` — nhận **mọi** entry từ lúc
+trang mở, không giới hạn 250. `getEntriesByType` chỉ còn là đường dự phòng (40 entry cuối).
+Bộ lọc "mẫu thuộc lượt này / còn mới" **gộp vào `takeApiProtoEntry()`** để hai đường không lệch.
+Thêm `byProto` in ra từng giá trị `nextHopProtocol` đo được (kể cả `(rỗng)`).
+
+#### (b) `fetch TB 16 601 ms` KHÔNG phải server chậm
+
+Cùng request: `send400.har` (DevTools) đo `wait` **1 071–1 117 ms**, log đo `fetch` **16 601–17 835 ms**
+— chênh 15×, trong khi **HTTP 200 × 474, 429 = 0**. Hai số **không so sánh được**:
+`wait` HAR = `requestStart → responseStart`; `fetch` log = lúc script gọi → lúc nhận xong,
+**gồm cả thời gian chờ ống**. Nên `fetch` lớn là **hiệu ứng của làn 96**, không phải Pancake chậm.
+
+#### (c) RÚT LẠI "trần 6 ống là sàn cứng"
+
+Lô này đạt **8,44 lệnh/s**, trong khi trần tôi tính từ `send400.har` là **5,37/s**. Thực đo
+**vượt 57 %** ⇒ Chrome không chỉ mở 6 ống. Số học: 611 tin ÷ 6 ống × 1,117 s = 114 s;
+÷ 48 ống = 14 s; thực đo 72 s ⇒ hiệu dụng **~9,5 ống**. Kết luận "6 ống là sàn" ở §9.8 **sai**,
+giữ lại phần đúng: `send400.har` **tự nó** bị giới hạn 6 ống, nhưng không suy ra được cho mọi lô.
+
+#### (d) Đường Extension HỎNG ở lô này
+
+```
+🧩 [doc_id] batch rỗng — THIẾU doc_id ⇒ extension reject "Missing doc_id" (chưa chạy được lần nào)
+```
+
+Kết quả: `Ext 0` tin, `Ext dò 20 (đỉnh 0)` ⇒ mọi ca FB từ chối chỉ còn Socket/API để bù.
+Log cũ chỉ in **nguyên nhân**, không in **hậu quả**, nên phải đọc hết 154 dòng mới đoán ra.
+Nay thêm: dòng `⛔ HỆ QUẢ: đường Extension + dò global_id hàng loạt KHÔNG chạy được lượt này…`
+và cảnh báo trên dòng `🌊 WAVE`: `⛔ Ext CÓ VIỆC nhưng gửi được 0 tin ⇒ ĐƯỜNG EXT HỎNG`.
+
+#### (e) Dòng log đừng nói quá sự thật
+
+`trần h1.1 6` in ra như một sự thật đã kiểm, trong khi bộ đo đếm 0 mẫu. Nay: chưa đo được thì in
+**`trần h1.1: CHƯA KIỂM`**, và `chưa có mẫu` đổi thành **`CHƯA ĐO ĐƯỢC (entry N)`**.
+
+**Nghiệm thu lô sau (cả 3 phải thấy cùng lúc mới được kết luận):**
+
+| dòng | phải ra |
+|---|---|
+| `🔎 nextHopProtocol đo được` | `h2×N` hoặc `http/1.1×N` — **không** `(rỗng)×N` |
+| `entry` ở dòng API NỀN | **≈ số request `/messages`** (lô 611 ⇒ ~576), không phải 0 |
+| `làn API` | 6 (nếu h1.1 trội) hoặc 96 (nếu h2 trội) — **không** in trần khi chưa đo |
+
+### 9.10 W200.127 — GỐC CỦA MỌI "Ext: không gid": script gửi SAI TÊN message
+
+Extension Pancake **đang bật bình thường** (Pancake v2 0.5.62, ảnh người dùng gửi). Vậy mà log nào
+cũng có `🧩 [doc_id] batch rỗng — THIẾU doc_id ⇒ extension reject "Missing doc_id"`.
+
+**Nguyên nhân: một kết luận SAI của chính tôi ở v1.93.9, ghi thẳng vào chú thích mã.**
+
+Chú thích cũ (đã xoá):
+
+> *"Lý do không gửi thẳng `PRELOAD_DOC_IDS`: switch của extension 0.5.62 KHÔNG có case đó
+> (đã grep 86 case), nên gửi thẳng là rỗng mà không biết."*
+
+Grep lại `0.5.62_0/assets/background.js-EHsGnyIc.js`, **nguyên văn**:
+
+```js
+case"PRELOAD_DOC_IDS":{await Z();const{pageId:_,isBusiness:g}=r.data;
+  O.preloadDocIds({pageId:_,isBusiness:g}),q.setItem("country",r.data.country);break}
+```
+
+**Extension CÓ nhánh này.** Nhưng script lại gửi tên tự bịa `PRELOAD_DOC_IDS_CANDIDATE`
+⇒ switch rơi vào `default` ⇒ **chưa bao giờ nạp doc_id** ⇒ `BATCH_GET_GLOBAL_ID` luôn reject
+`Missing doc_id` ⇒ `Ext: không gid` ở **mọi lô** (log 20:51: **55/55 ca**).
+
+Ba lỗi chồng nhau, cả ba đều làm đường Ext chết:
+
+| # | lỗi | hậu quả |
+|---|---|---|
+| ① | gửi `PRELOAD_DOC_IDS_CANDIDATE` (tên bịa) | extension rơi `default`, không nạp |
+| ② | `if (!window.__botfakeTryPreloadDocIds__) return false` — cờ này **không ai gán** | hàm thành no-op, kể cả tên đúng cũng không gửi |
+| ③ | bước "đọc `localStorage['GraphQLDocId_docIdsMap']`" đọc localStorage của **pancake.vn**, nhưng doc_id nằm trong localStorage của **extension** (origin `chrome-extension://`) | bước này không bao giờ thấy gì, chỉ là trang trí |
+
+**Đã sửa:**
+
+1. Gửi đúng `type: 'PRELOAD_DOC_IDS'`, kèm `pageId` + `isBusiness` + `country`
+   (extension `q.setItem("country", r.data.country)` ⇒ thiếu thì nó ghi rỗng).
+2. Bỏ hẳn cờ `__botfakeTryPreloadDocIds__`.
+3. Thêm `tryBridgeDocIdsFromExt()` — xin extension gửi lại bảng doc_id nó đã có
+   (`GET_DOC_IDS`; 0.5.62 chưa có case này ⇒ trả 0, không lỗi; bản mới hơn thì ăn ngay).
+4. Dòng `🧭` in thêm: **`doc_id ĐỦ` / `doc_id CHƯA ĐỦ (Ext/batch sẽ chết)`** kèm nguồn nạp
+   (`ls`, `cầu nối`, `extension ok/tổng`).
+
+Đây là **đường chỉ ĐỌC** — không gửi tin, không thể sinh tin trùng.
+
+**Kèm 3 sửa số liệu báo cáo sai (log 20:51):**
+
+| dòng | sai | nay |
+|---|---|---|
+| `🏁 … 934 tin/phút` | lấy **tổng 325 chat** ÷ thời gian, trong khi chỉ 222 tin tới nơi ⇒ **thổi 1,46×** | in `222 tin TỚI NƠI / 325 chat`, tách khỏi `lệnh/phút` |
+| `🔌 GIAO THỨC: blocked TB/max 3/3ms · server TB 1120ms` | in từ **đúng 1 mẫu** | dưới 8 mẫu ⇒ `CHƯA ĐỦ MẪU (n=1, cần ≥8)` |
+| `🌐 API NỀN: started 55 · fetch 0 · HTTP status [không có]` | đọc như "55 lệnh không phản hồi" | thêm `đồng bộ 55 lệnh (không qua fetch đếm)` |
+
+**Nghiệm thu lô sau — chỉ cần đọc 1 chỗ:** dòng `🧭 Chẩn đoán globalId` phải có
+**`doc_id ĐỦ`**. Nếu vẫn `CHƯA ĐỦ` thì extension không nhận được lệnh (xem
+`nạp: extension 0/1`) — lúc đó mới là lỗi phía extension. Khi `doc_id ĐỦ`:
+
+- `batch nạp N/N mapping` phải > 0 ⇒ Ext có `global_id` hàng loạt cho cả page;
+- `Ext: không gid` phải biến mất ⇒ các ca trước đây ❌ 55 sẽ đi Socket ngay,
+  không phải chờ 19 s;
+- `🚫 lần chặn ngoài 24h` vẫn còn (đó là khách thật sự ngoài cửa sổ) — đừng nhầm với lỗi.
+
+### 9.11 W200.128 — `entry 0` lần thứ tư: HÀM ĐƯỢC VIẾT NHƯNG CHƯA BAO GIỜ ĐƯỢC GỌI
+
+Sau W126 tôi tuyên bố "đã sửa xong lỗi buffer 250". Log 21:03 (W200.127) vẫn:
+
+```
+🔌 GIAO THỨC: CHƯA ĐO ĐƯỢC (entry 0) · blocked/server: CHƯA ĐỦ MẪU (n=0, cần ≥8)
+```
+
+Kiểm lại mã đã commit:
+
+```
+git show HEAD:scripts/pancake-send-lite.user.js | grep -c "try { startApiProtoObserver(); }"
+0
+```
+
+`startApiProtoObserver()` **được định nghĩa** (dòng 7406) nhưng **không có một lời gọi nào**
+trong toàn file. Observer chưa từng được tạo ⇒ `entry 0` ở **cả 3 lô liên tiếp**.
+
+**Vì sao 4 lớp test không bắt được:** mọi test cũ đều kiểm *"hàm có tồn tại / thân hàm có
+logic đúng"*, không test nào kiểm *"hàm có được GỌI"*. Đây là khoảng trống test, không phải
+khoảng trống kiến thức — tôi đã sửa đúng thuật toán nhưng không nối dây.
+
+**Đã sửa:**
+
+1. Gọi `startApiProtoObserver()` **ngay sau khi khai báo `apiSendLane`** (phạm vi thực thi,
+   không nằm trong nhánh nào).
+2. Thêm `raiseResourceTimingBuffer()`: `setResourceTimingBufferSize(10000)` +
+   nghe `resourcetimingbufferfull` ⇒ khi đầy thì đọc hết rồi bơm lại, **không mất mẫu**.
+3. Test mới `[W128]` kiểm **LỜI GỌI**, không chỉ kiểm định nghĩa:
+   - `startApiProtoObserver` phải xuất hiện **≥ 2 lần** (1 khai báo + ≥ 1 lời gọi),
+   - `raiseResourceTimingBuffer()` phải được gọi,
+   - **run-time**: với `performance` giả, `observe()` phải được gọi **đúng 1 lần**.
+
+**Đột biến xác nhận:** xoá lời gọi ⇒ **2 test ĐỎ** (`CÓ gọi startApiProtoObserver()` và
+`xuất hiện ≥2 lần`). Đây là test đáng lẽ phải có từ W126.
+
+**Bài học ghi lại:** với mã chỉ-đo, phải kiểm **đường nối** (lời gọi), không chỉ kiểm thuật toán.
+Ba lần trước tôi sửa thuật toán (đồng hồ → `since` → observer) mà không lần nào kiểm việc nó
+có chạy.
+
+**HAR rất lớn (tới 300 MB):** `har-slim` đọc theo **luồng 4 MB**, xử lý từng entry rồi ghi
+ngay ⇒ RAM gần như cố định. Đo trên file giả lập **147 MB / 200 000 entry**:
+
+```
+199 964 entry đọc được · 199 964 giữ lại
+RAM đỉnh: 142 MB · thời gian: 2,7 s
+```
+
+Bản đầu (readFileSync cả file + giữ mọi entry) sẽ hết RAM ở cỡ này. Hai lỗi đã sửa khi test:
+`Math.max(...arr)` **tràn stack** khi mảng > ~100 000 phần tử ⇒ dùng vòng lặp `maxOf()`.
+
+## 9.12 — W132: vá "sót tin" trên bản W200.131 (log 10:51, lô 253)
+
+**Nguồn: log thật 10:51:09 → 10:52:42, bản `1.93.14-W200.131-NOLOCK`, lô 253 chat.**
+
+Sổ khớp tuyệt đối: `✅ 235 + ⚠ 14 + ❌ 4 = 253` ⇒ **không ca nào biến mất im lặng**.
+
+**Lỗi ① — cổng "bỏ Ext no-gid" chặn bằng SUY ĐOÁN.** Dòng 🧭 của chính log tự mâu thuẫn:
+
+```
+Ext trả không có gid 0        ← 0 ca extension nói "không có gid"
+gate bỏ Ext no-gid 6          ← nhưng cổng chặn 6 ca vì "no-gid"
+chờ dò ngắn (server nói không có gid) 7 ca
+```
+
+Gốc: `shortNoGidWait` = **chính ta** rút ngắn thời gian dò, nên extension chưa kịp trả lời; coi đó là
+"đã xác nhận không có gid" là đoán. Hệ quả: 3 ca chốt ❌ với lý do *"Không tìm được global_id để gửi"*
+(**Đặng Hoàn · Têrêxa Mai Trần · Nguyễn Hương**) dù người dùng **gửi tay được**.
+
+**Vá:** nhánh chặn chỉ còn `extFinderRespondedNoGid`; nhánh đoán cũ đổi thành **chỉ đếm**
+(`gidStats.gateSkipWouldGuess`) và in ra `(đã BỎ chặn oan N ca chỉ vì đoán)`.
+
+**Lỗi ② — `no-success` không nói vì sao.** Log có **22 dòng** `[0:no-success] [1:no-success]` mà không
+đọc được nguyên nhân. **Vá:** in thêm `error`/`retryReason`/`reason`/`message` (cả trong `data`) của
+extension, cắt 90 ký tự; không kèm lý do thì in rõ `«không kèm lý do»`.
+
+**Không đổi:** đường gửi · số lệnh gửi · wave · pacing · làn. Kiểm: `fetch(` 15 = 15, `reply_inbox` 11 = 11.
+
+**Nghiệm thu:** `node tools/test-w132.mjs` → **22 đạt · 0 hỏng**. Test bóc **nguyên văn điều kiện `if`**
+từ file phát hành rồi chạy bằng `new Function` (không viết lại tay), và bóc nguyên văn biểu thức `_why`.
+Đột biến: trả `shortNoGidWait` vào nhánh chặn ⇒ **4 đỏ**; xoá in lý do ⇒ **1 đỏ**. Khôi phục ⇒ 22 xanh.
+
+**Bản phát hành:** `release/botfake-ext-w131/` (`scripts/pancake-send-lite.user.js` = W200.132-SOTFIX,
+`manifest.json` version `1.93.14`). `stable` giữ nguyên md5 `605d9564b8f21cf59427a2823c477b63`.
+
+## 9.13 — W133: vá 2 con sót của log 11:43 (lô 183, bản W132)
+
+**Xác nhận W132 chạy đúng:** log in `[0:no-success «không kèm lý do»]` — chuỗi chỉ có ở bản đã vá.
+Vậy 2 con sót này thuộc nhánh khác.
+
+**Sổ:** `✅ 179 + ⚠ 2 + ❌ 2 = 183` ⇒ không ca nào biến mất. 2 ca ❌ = **Hoa Hồng Nhỏ · Chuyen Nong**.
+
+**Chuỗi nhân quả (đọc thẳng từ log):**
+
+```
+📡 SOCKET: ACK OK/rejected/no-ACK 15/2/0      ← đúng 2 ca FB từ chối qua Socket
+→ isFbRejected() cắt bù NGAY (chỉ fbRejectStats.blockedBu++)
+→ vòng lặp quay lại, __extFallback1545 đã bật ⇒ BỎ DÒ EXT VĨNH VIỄN
+→ "đã thử hết kênh (api, ext, socket)"
+→ recipientUnavailable && !hasMoreAfterSocket ⇒ TrackStatus('fail') ⇒ dropManualResend()
+```
+
+**Bằng chứng Extension CHƯA hề được thử:** `peak Ext queue/active 0/0` · `Ext p90 0ms` (0 mẫu) —
+trong khi `doc_id (nạp: … extension 0/9)` chứng minh ext **vẫn sống**, nhận 9 lệnh.
+
+**Mã tự mâu thuẫn:** chú thích ngay dưới viết *"1545041 là lỗi CỦA KÊNH, không phải bằng chứng khách
+chặn (Socket từ chối 5 800 lần trong khi Extension gửi được 186 tin)"* — rồi đoạn trên **cắt luôn**
+khả năng thử Extension.
+
+**Số báo cáo sai:** TỔNG HỢP in `🛟 Dò Ext cho ca FB từ chối: KHÔNG có ca nào (không có lỗi 1545041)`
+trong khi có 2 ca ACK rejected — vì dòng đó chỉ đọc `extTry1545.tried`.
+
+**Đã sửa (3 chỗ):**
+① Cho Extension **đúng 1 lần** thử khi dấu từ chối đến từ Socket/API, qua đúng ngân sách
+`extFallback1545Allowed()` (tự đóng ở 200 ca nếu `saved` = 0). Không thử lần 2.
+② Nhánh còn lại trả `uncertain: true` (⚠ + gửi tay) thay vì `recipientUnavailable` (❌ + xoá khỏi gửi tay).
+③ `noteFbRejected()` đếm `rejectedTotal` (chỉ ca mới); dòng 🛟 in `NHƯNG CÓ N ca FB đã từ chối`.
+
+**Rủi ro gửi trùng = 0:** ACK rejected = FB nói không nhận; API `#551` = FB từ chối ⇒ chưa byte nào tới khách.
+
+**Nghiệm thu:** `node tools/test-w133.mjs` → **28 đạt · 0 hỏng**. Đột biến: bỏ nhánh thử Ext ⇒ 2 đỏ;
+trả `recipientUnavailable` ⇒ 2 đỏ; bỏ đếm `rejectedTotal` ⇒ 2 đỏ.
+
+**Bản phát hành:** `release/botfake-ext-w133/` (`1.93.14-W200.133-EXTTRIAL`).
+`release/botfake-ext-w131/` giữ `W200.132-SOTFIX` (đã khôi phục). `stable` md5 không đổi.
+
+**Bài học test (đã mắc 4 lần trong lượt này):** bóc biểu thức từ file để chạy bằng `new Function`
+thì phải (a) neo đúng chỗ — neo vào khối chú thích nằm TRƯỚC làm `slice` rỗng; (b) đếm dấu cách
+của dòng `}` bằng `awk` chứ không đoán; (c) cắt ngoặc theo literal cuối đã biết, không cắt bừa;
+(d) code gọi `isFbRejected(conv.id)` như HÀM nên phải truyền hàm, không truyền boolean.
+
+## 9.14 — W134: TÌM RA GỐC doc_id (A + C). Rút lại 3 kết luận sai.
+
+**Bằng chứng dứt điểm — console extension của chính người dùng (0.5.62, 2026-12-03):**
+
+```
+TypeError: e.matchAll is not a function
+    at Ll.makeResourceMap        (background.js:6:100831)
+    at async Ll.loadDocIdsFromView (background.js:6:100060)
+    at async ae.preloadDocIds     (background.js:6:67709)
+    at async Ll.preloadDocIds     (background.js:6:98041)
+FAIL TO BATCH GET GLOBAL ID. REASON: There is a running job
+```
+
+`makeResourceMap(html)` gọi `html.matchAll` khi `html` **không phải chuỗi** ⇒ **crash** ⇒ `doc_id`
+không bao giờ nạp được ⇒ **1 job treo chặn mọi lần sau** ⇒ `batch nạp 0/0` ở MỌI lô.
+Log có `log_ <pageId> preloadDocIds_send_faceboo_shop_product` **ngay trước** mỗi lần crash ⇒
+`Z()` (page context) đã resolve bình thường, đi tới tận `makeResourceMap`.
+
+**ĐÃ RÚT LẠI 3 KẾT LUẬN SAI của mình (đều là suy đoán, không có số đo):**
+- ❌ "`await Z()` reject / page context chưa sẵn sàng"
+- ❌ "`pageId` sai định dạng (cần `asset_id`)"
+- ❌ "`country` gửi sai / SW cần tự set"
+
+Cả 3 đều sai. Đúng: **extension crash trong `makeResourceMap`**.
+
+**Đã chọn A + C:**
+
+**【C】W134 — tắt đường nhờ extension nạp doc_id.** Cờ `DOCID_PRELOAD_ENABLED = false`,
+đặt ngay dưới `docIdStats`. Mã **không xoá**; đổi cờ là chạy lại.
+Hệ quả đã đo: dò global_id hàng loạt tắt ⇒ chậm đường Ext, **không mất tin**
+(sổ khớp: lô 253 = 235+14+4 · lô 183 = 179+2+2).
+
+**【A】`tools/patch-pancake-bundle.mjs` — vá bundle Pancake.** Chèn 1 dòng ở đầu `makeResourceMap`:
+
+```js
+e = typeof e === 'string' ? e : (e == null ? '' : String(e));
+```
+
+- Bắt **định nghĩa** hàm, không bắt lời gọi `this.makeResourceMap(h)` — **bẫy đã mắc** ở lần viết đầu:
+  regex lỏng chọn nhầm tham số `h` của hàm GỌI. Nay phân biệt bằng `){` (định nghĩa) và đòi thân hàm
+  có `.matchAll`.
+- Tự tạo `.bak` · **idempotent** (chạy 2 lần không vá trùng) · tự `node --check` và **tự khôi phục**
+  nếu hỏng · có `--dry` và `--revert`.
+- Chứng minh trên bundle giả: trước vá `null` ⇒ **nổ**; sau vá `null / undefined / {} / 123 / chuỗi`
+  ⇒ **5/5 chạy được**.
+- Bundle Pancake thật **không còn trong sandbox** (`/tmp/pc/` bị xoá giữa phiên) ⇒ công cụ chưa chạy
+  được trên file thật; người dùng cần trỏ nó vào `.../0.5.62_0/assets/background.js-XXXX.js`.
+
+**Nghiệm thu:** `node tools/test-w134.mjs` → **17 đạt · 0 hỏng**.
+Test **chạy hàm thật**: `tryPreloadDocIdsViaExt` với adapter giả — cờ TẮT ⇒ **không chạm adapter**;
+cờ BẬT ⇒ đi tiếp (mã còn nguyên). Đột biến: bật cờ ⇒ 1 đỏ · dời chặn cờ xuống sau dòng adapter ⇒ 3 đỏ.
+
+**Bản phát hành:** `release/botfake-ext-w134/` (`1.93.14-W200.134-DOCIDOFF`).
+`w133` giữ `W200.133-EXTTRIAL`, `w131` giữ `W200.132-SOTFIX`. `stable` md5 không đổi.
+Test W133 nay chấp nhận bản kế thừa (W134 trở đi) để không báo đỏ oan.
+
+
+## 9.15 — SỐ ĐO log 12:19 (lô 10 434) — KHÔNG sửa gì
+
+Bản `1.93.14-W200.134-DOCIDOFF`. Chỉ ghi số, không đổi mã.
+
+**Đuôi chạy 147 giây SAU khi bảng TỔNG HỢP đã in** (12:16:58 → 12:19:25):
+
+| | |
+|---|---|
+| bảng in lúc 12:16:58 | `✅ 5040/10434 (48,3 %)` · ❌ 150 · ⚠ 5244 |
+| sau khi đuôi chạy | ✅ lên ≥ 5785 · ❌ lên ≥ 1571 |
+| dòng log trong đuôi | 🚫 1443 · 🛟 367 · ⏳ 38 · ✅ 37 |
+| chat được `🛟 GỬI CỨU` | **875** → **867** báo thành công (**99 %**) |
+| chờ mỗi ca: min/p50/max | **83 / 132 / 162 s** · cộng dồn **64,1 giờ máy-chờ** |
+| chat bị `🚫` chốt ❌ không cứu | **1485** |
+
+**Socket bị FB bóp:** `ACK OK/rejected/no-ACK 5039/3081/3874` · ACK p50/p90 = **13 373 / 14 939 ms**
+trong khi cửa sổ nghe 14 000 ms ⇒ p90 về **trước** cửa sổ đóng. `ACK về MUỘN 1564` ⇒ **1564/1564 là
+"FB từ chối"**, **0** lật thành ✅.
+
+**Chưa làm, theo yêu cầu người dùng ("đừng sửa lung tung"):** gộp log đuôi, in TỔNG HỢP lần hai
+sau khi đuôi xong, mở đường cứu cho nhóm `🚫`, rút thời gian chờ 132 s. Không sửa mã nào ở lượt này.
+
+## 9.16 — W135: gộp log đuôi. Gộp ĐÃ CÓ nhưng VÔ DỤNG.
+
+**Đo trên log 12:19 (lô 10 434):** đuôi xả **1 977 dòng / 147 giây**. Khoá gộp cũ ra
+**1 977 nhóm** ⇒ 1 dòng = 1 nhóm ⇒ **gộp 0 dòng**.
+
+Hai nguyên nhân (đo được, không đoán):
+
+1. **Tên chat nằm trong khoá gộp** ⇒ mỗi ca một nhóm. Dòng `🚫` chỉ khác nhau ở tên + số ms
+   (`8784ms` / `9209ms` / `9142ms`).
+2. **Hậu tố `· vd: A, B, C`** (danh sách tên của lần gộp TRƯỚC) **cũng nằm trong khoá** ⇒
+   1 520 dòng `🚫` ra **46 nhóm** thay vì 1.
+
+**Đã sửa (chỉ LOG):** bỏ tiền tố `Tên — `, bỏ hậu tố ` · vd: …`, thêm 3 luật bỏ số đổi theo thời
+gian (`sau N s`, `N ms`, `N s`), `GROUP_FLUSH_MS` 2000 → 1200 ms.
+
+**Đo lại trên chính log 12:19 (3 352 dòng có giờ):**
+
+| | trước | sau |
+|---|---|---|
+| tổng số nhóm | 1 977 | **33** |
+| `🚫` | 1 520 dòng → 1 520 nhóm | **2 nhóm** |
+| nhóm lớn nhất | 1 dòng | **1 519 dòng** |
+
+**Tên chat không mất:** mỗi nhóm vẫn in `· vd: A, B, C, D` (tối đa 4), và `auditPush()` chạy
+**trước** bước gộp ⇒ file `.txt` vẫn ghi đủ từng chat.
+
+**Nghiệm thu:** `node tools/test-w135.mjs` → **18 đạt · 0 hỏng**. Test bóc **nguyên văn**
+`VOLATILE_NUM` + `groupKeyOf` từ file phát hành rồi chạy trên **chính 3 352 dòng log của người dùng**.
+Đột biến: bỏ luật `· vd:` ⇒ **1 đỏ**; bỏ luật tên chat ⇒ **4 đỏ**.
+
+**Bẫy đã mắc trong test (lần 1):** `l.split('] ')[1][0]` lấy ký tự của `[10434/10434]` chứ **không phải
+tag** ⇒ tách sai nhóm ⇒ đo ra 1 322 nhóm (sai). Tag thật nằm ngay sau dấu `] ` **đầu tiên**.
+
+**Bản phát hành:** `release/botfake-ext-w135/` (`1.93.14-W200.135-LOGGON`).
+`w134` giữ `W200.134-DOCIDOFF`, `w133` giữ `W200.133-EXTTRIAL`. `stable` md5 không đổi.
+
+## 9.17 — W136 "xử lý đúng ca chết". Bốn lỗi thật đứng sau "báo không rõ".
+
+**Yêu cầu của người dùng:** *"tôi cần nó xử lí đúng những ca chết (khách chặn thật hoặc các lí do
+đúng) thay vì chỉ đơn giản báo không rõ rồi quăng hết vào cần gửi tay rất dở hơi"*.
+
+**Đo trên 38 log người dùng đã gửi (43 435 chat bị đẩy vào 🖐 CẦN GỬI TAY):**
+
+| lỗi | số đo | hậu quả |
+|---|---|---|
+| **① `hasExt1545 is not defined`** | **4 248 dòng · 2 507 chat** (log 22/11 17:46, 21:19) | mã tự văng ⇒ chốt ⚠ ⇒ vào danh sách gửi tay **oan** |
+| **② API quá hạn/lỗi mạng chỉ `logLine`** | **1 126/2 000 chat** trong 🖐 **không có lý do, không có giờ** | không truy được nguyên nhân (ca "Hoà Dũng" 20 008 ms) |
+| **③ `1545012` bị coi là "khách chết"** | `isDefinitiveNotSent` trả `true` dù chú thích ghi `transientError` | lỗi TẠM THỜI ⇒ ghi sổ "FB từ chối" **vĩnh viễn** ⇒ đóng mọi cổng bù |
+| **④ 🖐 cắt ở 2 000 · tính từ bảng in sớm · lẫn ca FB chết** | **12 912 chat (30 %) biến mất khỏi file**; 1 580 ca FB báo không nhận nằm chung | cầm file .txt **không biết gửi tay cho ai** |
+
+**Gốc ①:** `const hasExt1545` khai báo trong khối `if (!sockRetryBudgetAllows(...))` (dòng ~5551,
+khối đóng ~5606) nhưng dùng ở dòng ~5646 — ngoài khối. Chỉ là biến cục bộ tính từ
+`window.__ExtensionAdapter__` ⇒ khai báo lại đúng phạm vi là cùng một giá trị.
+
+**Đã sửa 7 chỗ** (chi tiết trong `release/botfake-ext-w136/README-LOAD-UNPACKED.txt`):
+① khai báo lại `hasExt1545` · ② hai nhánh API timeout/lỗi mạng dùng `logFailGrouped` +
+hằng `API_FETCH_TIMEOUT_MS = 20000` · ③ `1545012` trả `false` · ④ `noteFbDead()` + mục
+"⛔ FB BÁO KHÔNG NHẬN" · ⑤ `countResendSplit()` lọc theo trạng thái **mới nhất** · ⑥ bỏ cắt
+2 000 + kèm lý do từng ca (`lastReasonOf`) · ⑦ mục ⛔ trong file `.txt`.
+
+**Đo lại trên chính log 12:19:** 🖐 **4 125 khai / 2 000 in** ⇒ **4 046 khai / 4 046 in**,
+mục ⛔ **1 564 chat**.
+
+**Không đổi đường gửi:** `fetch(` 15=15 · `reply_inbox` 10=10 · `scheduleBuRetry(` 16=16 ·
+`scheduleSocketVerify(` 3=3 · `markDelivered(` 24=24 · `acquireOutbound(` 12=12 ·
+`stable` md5 không đổi. `noteManualResend` giảm đúng 1 (ca FB chết → `noteFbDead`).
+
+**Nghiệm thu:** `test-w136` **29/29** · `test-w133` 25/25 · `test-w134` 14/14 ·
+`test-w135` 14/14 · `test-verify` 453/453. Test bóc nguyên văn hàm từ file phát hành và chạy trên
+log thật, **có đối chứng**: bản W135 phải TRƯỢT phép kiểm phạm vi biến (bắt được dòng 5646, 5659).
+Đột biến: bỏ khai báo ⇒ 2 đỏ · `1545012` trả `true` ⇒ 2 đỏ · trả lại cắt 2 000 ⇒ 1 đỏ ·
+bỏ lọc "đã có kết luận" ⇒ 1 đỏ.
+
+**RÚT LẠI KẾT LUẬN SAI (của chính tôi, ở lượt trước):** tôi đã khẳng định *"file .txt chưa bao giờ
+ghi mục DÒNG THỜI GIAN và TỔNG THEO CHAT"*. **SAI.** Hai mục đó **vốn có** — đo trên chính log
+12:19: dòng **5 425** và **21 683**. Nguyên nhân sai: tôi chỉ quét tiêu đề bắt đầu bằng `=== `
+nên bỏ sót tiêu đề bắt đầu bằng `--- `. Một bản vá cho việc này đã được viết rồi **gỡ bỏ**; test
+`test-w136` nay khoá lại sự thật này bằng một ca đối chứng ("bản cũ CŨNG có 2 mục đó").
+
+**CÒN LẠI — chưa làm:** **792 chat (40 % của 2 000 ca đã phân loại) "Socket mất ACK mà chưa từng
+thử kênh thứ 2"**. Nhóm tương đương đã đo cứu **81,6 %** (18 756/22 982 lần GỬI CỨU trên 38 log).
+Muốn tự xử lý phải **thêm 1 lệnh gửi mỗi ca** ⇒ đụng chỗ có thể sinh tin trùng ⇒ chờ duyệt riêng.
