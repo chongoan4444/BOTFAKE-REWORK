@@ -900,3 +900,26 @@ cờ BẬT ⇒ đi tiếp (mã còn nguyên). Đột biến: bật cờ ⇒ 1 đ
 **Bản phát hành:** `release/botfake-ext-w134/` (`1.93.14-W200.134-DOCIDOFF`).
 `w133` giữ `W200.133-EXTTRIAL`, `w131` giữ `W200.132-SOTFIX`. `stable` md5 không đổi.
 Test W133 nay chấp nhận bản kế thừa (W134 trở đi) để không báo đỏ oan.
+
+
+## 9.15 — SỐ ĐO log 12:19 (lô 10 434) — KHÔNG sửa gì
+
+Bản `1.93.14-W200.134-DOCIDOFF`. Chỉ ghi số, không đổi mã.
+
+**Đuôi chạy 147 giây SAU khi bảng TỔNG HỢP đã in** (12:16:58 → 12:19:25):
+
+| | |
+|---|---|
+| bảng in lúc 12:16:58 | `✅ 5040/10434 (48,3 %)` · ❌ 150 · ⚠ 5244 |
+| sau khi đuôi chạy | ✅ lên ≥ 5785 · ❌ lên ≥ 1571 |
+| dòng log trong đuôi | 🚫 1443 · 🛟 367 · ⏳ 38 · ✅ 37 |
+| chat được `🛟 GỬI CỨU` | **875** → **867** báo thành công (**99 %**) |
+| chờ mỗi ca: min/p50/max | **83 / 132 / 162 s** · cộng dồn **64,1 giờ máy-chờ** |
+| chat bị `🚫` chốt ❌ không cứu | **1485** |
+
+**Socket bị FB bóp:** `ACK OK/rejected/no-ACK 5039/3081/3874` · ACK p50/p90 = **13 373 / 14 939 ms**
+trong khi cửa sổ nghe 14 000 ms ⇒ p90 về **trước** cửa sổ đóng. `ACK về MUỘN 1564` ⇒ **1564/1564 là
+"FB từ chối"**, **0** lật thành ✅.
+
+**Chưa làm, theo yêu cầu người dùng ("đừng sửa lung tung"):** gộp log đuôi, in TỔNG HỢP lần hai
+sau khi đuôi xong, mở đường cứu cho nhóm `🚫`, rút thời gian chờ 132 s. Không sửa mã nào ở lượt này.
