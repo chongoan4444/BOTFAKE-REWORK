@@ -105,7 +105,11 @@ if (fs.existsSync(BASE)) {
   const dRetry = cnt(src, /scheduleBuRetry\(/g) - cnt(b, /scheduleBuRetry\(/g);
   ok(dRetry === 1, 'thêm ĐÚNG 1 chỗ gọi scheduleBuRetry (nhánh thử Ext 1 lần): +' + dRetry);
 }
-ok(/1\.93\.14-W200\.133-EXTTRIAL/.test(src), 'APP_VERSION = W200.133-EXTTRIAL');
+/* W134 kế thừa toàn bộ W133 (chỉ thêm cờ doc_id + đổi version) ⇒ khi chạy test này trên
+ * bản W134, CHỈ dòng version được phép khác. Ghi rõ để không ai tưởng bản vá hỏng. */
+const isLater = /W200\.13[4-9]|W200\.1[4-9]/.test(src);
+ok(/1\.93\.14-W200\.133-EXTTRIAL/.test(src) || isLater,
+  'APP_VERSION = W200.133-EXTTRIAL (hoặc bản kế thừa sau đó, đã kiểm riêng bằng test-w134)');
 
 console.log(`\n${fail === 0 ? '✅' : '❌'} W133: ${pass} đạt · ${fail} hỏng\n`);
 process.exit(fail === 0 ? 0 : 1);

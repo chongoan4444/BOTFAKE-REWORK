@@ -844,3 +844,59 @@ trả `recipientUnavailable` ⇒ 2 đỏ; bỏ đếm `rejectedTotal` ⇒ 2 đ�
 thì phải (a) neo đúng chỗ — neo vào khối chú thích nằm TRƯỚC làm `slice` rỗng; (b) đếm dấu cách
 của dòng `}` bằng `awk` chứ không đoán; (c) cắt ngoặc theo literal cuối đã biết, không cắt bừa;
 (d) code gọi `isFbRejected(conv.id)` như HÀM nên phải truyền hàm, không truyền boolean.
+
+## 9.14 — W134: TÌM RA GỐC doc_id (A + C). Rút lại 3 kết luận sai.
+
+**Bằng chứng dứt điểm — console extension của chính người dùng (0.5.62, 2026-12-03):**
+
+```
+TypeError: e.matchAll is not a function
+    at Ll.makeResourceMap        (background.js:6:100831)
+    at async Ll.loadDocIdsFromView (background.js:6:100060)
+    at async ae.preloadDocIds     (background.js:6:67709)
+    at async Ll.preloadDocIds     (background.js:6:98041)
+FAIL TO BATCH GET GLOBAL ID. REASON: There is a running job
+```
+
+`makeResourceMap(html)` gọi `html.matchAll` khi `html` **không phải chuỗi** ⇒ **crash** ⇒ `doc_id`
+không bao giờ nạp được ⇒ **1 job treo chặn mọi lần sau** ⇒ `batch nạp 0/0` ở MỌI lô.
+Log có `log_ <pageId> preloadDocIds_send_faceboo_shop_product` **ngay trước** mỗi lần crash ⇒
+`Z()` (page context) đã resolve bình thường, đi tới tận `makeResourceMap`.
+
+**ĐÃ RÚT LẠI 3 KẾT LUẬN SAI của mình (đều là suy đoán, không có số đo):**
+- ❌ "`await Z()` reject / page context chưa sẵn sàng"
+- ❌ "`pageId` sai định dạng (cần `asset_id`)"
+- ❌ "`country` gửi sai / SW cần tự set"
+
+Cả 3 đều sai. Đúng: **extension crash trong `makeResourceMap`**.
+
+**Đã chọn A + C:**
+
+**【C】W134 — tắt đường nhờ extension nạp doc_id.** Cờ `DOCID_PRELOAD_ENABLED = false`,
+đặt ngay dưới `docIdStats`. Mã **không xoá**; đổi cờ là chạy lại.
+Hệ quả đã đo: dò global_id hàng loạt tắt ⇒ chậm đường Ext, **không mất tin**
+(sổ khớp: lô 253 = 235+14+4 · lô 183 = 179+2+2).
+
+**【A】`tools/patch-pancake-bundle.mjs` — vá bundle Pancake.** Chèn 1 dòng ở đầu `makeResourceMap`:
+
+```js
+e = typeof e === 'string' ? e : (e == null ? '' : String(e));
+```
+
+- Bắt **định nghĩa** hàm, không bắt lời gọi `this.makeResourceMap(h)` — **bẫy đã mắc** ở lần viết đầu:
+  regex lỏng chọn nhầm tham số `h` của hàm GỌI. Nay phân biệt bằng `){` (định nghĩa) và đòi thân hàm
+  có `.matchAll`.
+- Tự tạo `.bak` · **idempotent** (chạy 2 lần không vá trùng) · tự `node --check` và **tự khôi phục**
+  nếu hỏng · có `--dry` và `--revert`.
+- Chứng minh trên bundle giả: trước vá `null` ⇒ **nổ**; sau vá `null / undefined / {} / 123 / chuỗi`
+  ⇒ **5/5 chạy được**.
+- Bundle Pancake thật **không còn trong sandbox** (`/tmp/pc/` bị xoá giữa phiên) ⇒ công cụ chưa chạy
+  được trên file thật; người dùng cần trỏ nó vào `.../0.5.62_0/assets/background.js-XXXX.js`.
+
+**Nghiệm thu:** `node tools/test-w134.mjs` → **17 đạt · 0 hỏng**.
+Test **chạy hàm thật**: `tryPreloadDocIdsViaExt` với adapter giả — cờ TẮT ⇒ **không chạm adapter**;
+cờ BẬT ⇒ đi tiếp (mã còn nguyên). Đột biến: bật cờ ⇒ 1 đỏ · dời chặn cờ xuống sau dòng adapter ⇒ 3 đỏ.
+
+**Bản phát hành:** `release/botfake-ext-w134/` (`1.93.14-W200.134-DOCIDOFF`).
+`w133` giữ `W200.133-EXTTRIAL`, `w131` giữ `W200.132-SOTFIX`. `stable` md5 không đổi.
+Test W133 nay chấp nhận bản kế thừa (W134 trở đi) để không báo đỏ oan.
