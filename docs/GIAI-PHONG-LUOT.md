@@ -798,3 +798,49 @@ từ file phát hành rồi chạy bằng `new Function` (không viết lại ta
 
 **Bản phát hành:** `release/botfake-ext-w131/` (`scripts/pancake-send-lite.user.js` = W200.132-SOTFIX,
 `manifest.json` version `1.93.14`). `stable` giữ nguyên md5 `605d9564b8f21cf59427a2823c477b63`.
+
+## 9.13 — W133: vá 2 con sót của log 11:43 (lô 183, bản W132)
+
+**Xác nhận W132 chạy đúng:** log in `[0:no-success «không kèm lý do»]` — chuỗi chỉ có ở bản đã vá.
+Vậy 2 con sót này thuộc nhánh khác.
+
+**Sổ:** `✅ 179 + ⚠ 2 + ❌ 2 = 183` ⇒ không ca nào biến mất. 2 ca ❌ = **Hoa Hồng Nhỏ · Chuyen Nong**.
+
+**Chuỗi nhân quả (đọc thẳng từ log):**
+
+```
+📡 SOCKET: ACK OK/rejected/no-ACK 15/2/0      ← đúng 2 ca FB từ chối qua Socket
+→ isFbRejected() cắt bù NGAY (chỉ fbRejectStats.blockedBu++)
+→ vòng lặp quay lại, __extFallback1545 đã bật ⇒ BỎ DÒ EXT VĨNH VIỄN
+→ "đã thử hết kênh (api, ext, socket)"
+→ recipientUnavailable && !hasMoreAfterSocket ⇒ TrackStatus('fail') ⇒ dropManualResend()
+```
+
+**Bằng chứng Extension CHƯA hề được thử:** `peak Ext queue/active 0/0` · `Ext p90 0ms` (0 mẫu) —
+trong khi `doc_id (nạp: … extension 0/9)` chứng minh ext **vẫn sống**, nhận 9 lệnh.
+
+**Mã tự mâu thuẫn:** chú thích ngay dưới viết *"1545041 là lỗi CỦA KÊNH, không phải bằng chứng khách
+chặn (Socket từ chối 5 800 lần trong khi Extension gửi được 186 tin)"* — rồi đoạn trên **cắt luôn**
+khả năng thử Extension.
+
+**Số báo cáo sai:** TỔNG HỢP in `🛟 Dò Ext cho ca FB từ chối: KHÔNG có ca nào (không có lỗi 1545041)`
+trong khi có 2 ca ACK rejected — vì dòng đó chỉ đọc `extTry1545.tried`.
+
+**Đã sửa (3 chỗ):**
+① Cho Extension **đúng 1 lần** thử khi dấu từ chối đến từ Socket/API, qua đúng ngân sách
+`extFallback1545Allowed()` (tự đóng ở 200 ca nếu `saved` = 0). Không thử lần 2.
+② Nhánh còn lại trả `uncertain: true` (⚠ + gửi tay) thay vì `recipientUnavailable` (❌ + xoá khỏi gửi tay).
+③ `noteFbRejected()` đếm `rejectedTotal` (chỉ ca mới); dòng 🛟 in `NHƯNG CÓ N ca FB đã từ chối`.
+
+**Rủi ro gửi trùng = 0:** ACK rejected = FB nói không nhận; API `#551` = FB từ chối ⇒ chưa byte nào tới khách.
+
+**Nghiệm thu:** `node tools/test-w133.mjs` → **28 đạt · 0 hỏng**. Đột biến: bỏ nhánh thử Ext ⇒ 2 đỏ;
+trả `recipientUnavailable` ⇒ 2 đỏ; bỏ đếm `rejectedTotal` ⇒ 2 đỏ.
+
+**Bản phát hành:** `release/botfake-ext-w133/` (`1.93.14-W200.133-EXTTRIAL`).
+`release/botfake-ext-w131/` giữ `W200.132-SOTFIX` (đã khôi phục). `stable` md5 không đổi.
+
+**Bài học test (đã mắc 4 lần trong lượt này):** bóc biểu thức từ file để chạy bằng `new Function`
+thì phải (a) neo đúng chỗ — neo vào khối chú thích nằm TRƯỚC làm `slice` rỗng; (b) đếm dấu cách
+của dòng `}` bằng `awk` chứ không đoán; (c) cắt ngoặc theo literal cuối đã biết, không cắt bừa;
+(d) code gọi `isFbRejected(conv.id)` như HÀM nên phải truyền hàm, không truyền boolean.
