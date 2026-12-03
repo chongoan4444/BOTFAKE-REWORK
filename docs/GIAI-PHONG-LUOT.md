@@ -923,3 +923,39 @@ trong khi cửa sổ nghe 14 000 ms ⇒ p90 về **trước** cửa sổ đóng.
 
 **Chưa làm, theo yêu cầu người dùng ("đừng sửa lung tung"):** gộp log đuôi, in TỔNG HỢP lần hai
 sau khi đuôi xong, mở đường cứu cho nhóm `🚫`, rút thời gian chờ 132 s. Không sửa mã nào ở lượt này.
+
+## 9.16 — W135: gộp log đuôi. Gộp ĐÃ CÓ nhưng VÔ DỤNG.
+
+**Đo trên log 12:19 (lô 10 434):** đuôi xả **1 977 dòng / 147 giây**. Khoá gộp cũ ra
+**1 977 nhóm** ⇒ 1 dòng = 1 nhóm ⇒ **gộp 0 dòng**.
+
+Hai nguyên nhân (đo được, không đoán):
+
+1. **Tên chat nằm trong khoá gộp** ⇒ mỗi ca một nhóm. Dòng `🚫` chỉ khác nhau ở tên + số ms
+   (`8784ms` / `9209ms` / `9142ms`).
+2. **Hậu tố `· vd: A, B, C`** (danh sách tên của lần gộp TRƯỚC) **cũng nằm trong khoá** ⇒
+   1 520 dòng `🚫` ra **46 nhóm** thay vì 1.
+
+**Đã sửa (chỉ LOG):** bỏ tiền tố `Tên — `, bỏ hậu tố ` · vd: …`, thêm 3 luật bỏ số đổi theo thời
+gian (`sau N s`, `N ms`, `N s`), `GROUP_FLUSH_MS` 2000 → 1200 ms.
+
+**Đo lại trên chính log 12:19 (3 352 dòng có giờ):**
+
+| | trước | sau |
+|---|---|---|
+| tổng số nhóm | 1 977 | **33** |
+| `🚫` | 1 520 dòng → 1 520 nhóm | **2 nhóm** |
+| nhóm lớn nhất | 1 dòng | **1 519 dòng** |
+
+**Tên chat không mất:** mỗi nhóm vẫn in `· vd: A, B, C, D` (tối đa 4), và `auditPush()` chạy
+**trước** bước gộp ⇒ file `.txt` vẫn ghi đủ từng chat.
+
+**Nghiệm thu:** `node tools/test-w135.mjs` → **18 đạt · 0 hỏng**. Test bóc **nguyên văn**
+`VOLATILE_NUM` + `groupKeyOf` từ file phát hành rồi chạy trên **chính 3 352 dòng log của người dùng**.
+Đột biến: bỏ luật `· vd:` ⇒ **1 đỏ**; bỏ luật tên chat ⇒ **4 đỏ**.
+
+**Bẫy đã mắc trong test (lần 1):** `l.split('] ')[1][0]` lấy ký tự của `[10434/10434]` chứ **không phải
+tag** ⇒ tách sai nhóm ⇒ đo ra 1 322 nhóm (sai). Tag thật nằm ngay sau dấu `] ` **đầu tiên**.
+
+**Bản phát hành:** `release/botfake-ext-w135/` (`1.93.14-W200.135-LOGGON`).
+`w134` giữ `W200.134-DOCIDOFF`, `w133` giữ `W200.133-EXTTRIAL`. `stable` md5 không đổi.
