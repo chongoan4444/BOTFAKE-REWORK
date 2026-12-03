@@ -4,7 +4,7 @@
  */
 import fs from 'node:fs';
 
-const F = process.argv[2] || 'release/botfake-ext-w131/scripts/pancake-send-lite.user.js';
+const F = process.argv[2] || 'release/botfake-ext-w133/scripts/pancake-send-lite.user.js';
 const src = fs.readFileSync(F, 'utf8');
 let pass = 0, fail = 0;
 const ok = (c, m) => { if (c) { pass++; console.log('  ✅ ' + m); } else { fail++; console.log('  ❌ ' + m); } };
