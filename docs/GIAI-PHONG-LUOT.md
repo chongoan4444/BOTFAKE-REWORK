@@ -764,3 +764,37 @@ RAM đỉnh: 142 MB · thời gian: 2,7 s
 
 Bản đầu (readFileSync cả file + giữ mọi entry) sẽ hết RAM ở cỡ này. Hai lỗi đã sửa khi test:
 `Math.max(...arr)` **tràn stack** khi mảng > ~100 000 phần tử ⇒ dùng vòng lặp `maxOf()`.
+
+## 9.12 — W132: vá "sót tin" trên bản W200.131 (log 10:51, lô 253)
+
+**Nguồn: log thật 10:51:09 → 10:52:42, bản `1.93.14-W200.131-NOLOCK`, lô 253 chat.**
+
+Sổ khớp tuyệt đối: `✅ 235 + ⚠ 14 + ❌ 4 = 253` ⇒ **không ca nào biến mất im lặng**.
+
+**Lỗi ① — cổng "bỏ Ext no-gid" chặn bằng SUY ĐOÁN.** Dòng 🧭 của chính log tự mâu thuẫn:
+
+```
+Ext trả không có gid 0        ← 0 ca extension nói "không có gid"
+gate bỏ Ext no-gid 6          ← nhưng cổng chặn 6 ca vì "no-gid"
+chờ dò ngắn (server nói không có gid) 7 ca
+```
+
+Gốc: `shortNoGidWait` = **chính ta** rút ngắn thời gian dò, nên extension chưa kịp trả lời; coi đó là
+"đã xác nhận không có gid" là đoán. Hệ quả: 3 ca chốt ❌ với lý do *"Không tìm được global_id để gửi"*
+(**Đặng Hoàn · Têrêxa Mai Trần · Nguyễn Hương**) dù người dùng **gửi tay được**.
+
+**Vá:** nhánh chặn chỉ còn `extFinderRespondedNoGid`; nhánh đoán cũ đổi thành **chỉ đếm**
+(`gidStats.gateSkipWouldGuess`) và in ra `(đã BỎ chặn oan N ca chỉ vì đoán)`.
+
+**Lỗi ② — `no-success` không nói vì sao.** Log có **22 dòng** `[0:no-success] [1:no-success]` mà không
+đọc được nguyên nhân. **Vá:** in thêm `error`/`retryReason`/`reason`/`message` (cả trong `data`) của
+extension, cắt 90 ký tự; không kèm lý do thì in rõ `«không kèm lý do»`.
+
+**Không đổi:** đường gửi · số lệnh gửi · wave · pacing · làn. Kiểm: `fetch(` 15 = 15, `reply_inbox` 11 = 11.
+
+**Nghiệm thu:** `node tools/test-w132.mjs` → **22 đạt · 0 hỏng**. Test bóc **nguyên văn điều kiện `if`**
+từ file phát hành rồi chạy bằng `new Function` (không viết lại tay), và bóc nguyên văn biểu thức `_why`.
+Đột biến: trả `shortNoGidWait` vào nhánh chặn ⇒ **4 đỏ**; xoá in lý do ⇒ **1 đỏ**. Khôi phục ⇒ 22 xanh.
+
+**Bản phát hành:** `release/botfake-ext-w131/` (`scripts/pancake-send-lite.user.js` = W200.132-SOTFIX,
+`manifest.json` version `1.93.14`). `stable` giữ nguyên md5 `605d9564b8f21cf59427a2823c477b63`.
