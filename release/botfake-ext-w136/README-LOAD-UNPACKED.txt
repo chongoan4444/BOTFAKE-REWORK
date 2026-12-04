@@ -1,5 +1,5 @@
-BOTFAKE — W138 "CHẬM Ở ĐÂU"
-1.93.16-W200.138-QUEUEFIX
+BOTFAKE — W139 "TÁCH 2 PHA"
+1.93.17-W200.139-PHASESPLIT
 ════════════════════════════════════════════════════════════════════
 
 CÁCH DÙNG
@@ -8,6 +8,43 @@ CÁCH DÙNG
 
   ĐÂY LÀ BẢN DUY NHẤT NÊN DÙNG. Các folder w133/w134/w135 là bản cũ, giữ để đối
   chiếu. (w136 nay chứa chính W137 — xem "VÌ SAO SỐ HIỆU LỆCH" ở cuối file.)
+
+════════════════════════════════════════════════════════════════════
+W139 — LÔ 4 629 CHAT: CHẬM THẬT SỰ Ở ĐÂU (đo từ log của bạn)
+════════════════════════════════════════════════════════════════════
+
+Log 04/12 09:20:51 (1.93.16) · 4 629 chat · page có 1 ảnh.
+
+  ✅ 3 355 (72,5 %) · ❌ 1 271 (27,5 %) · 324 s · ĐỈNH 10 s = 262 tin (26,2 tin/s)
+  TB cả lô 14,1 tin/s.
+
+  pha 0 → 237 s   : 3 355 ✅ / 5 ❌      (99,85 % — ĐÂY LÀ LÚC GỬI ẢNH)
+  pha 237 → 324 s : 0 ✅ / 1 265 ❌      (87 s chỉ toàn lỗi, 15,2 dòng/s)
+
+  ⇒ ẢNH KHÔNG PHẢI NGUYÊN NHÂN. Chậm nằm ở 27 % thời gian cuối lô.
+  ⇒ "10–20k tin mất cả tiếng": ở đỉnh 10 000 tin ≈ 6,4 phút, 20 000 ≈ 12,7 phút.
+    Cái kéo dài là 27,5 % ca lỗi (1 072 ca "FB từ chối" + 197 ca "không có mặt"),
+    không phải tốc độ gửi. Tăng làn KHÔNG cứu được phần này.
+
+LỖI ĐÃ VÁ
+  · Sổ "⛔ FB BÁO KHÔNG NHẬN" in 0 chat trong khi có 1 269 ca đã hết đường ⇒
+    1 269 ca rơi khỏi MỌI danh sách (không ở "cần gửi tay", không ở "FB báo không nhận").
+    Nay đẩy vào sổ ngay tại chỗ chốt ❌.
+
+MỚI TRONG DÒNG ⏱ (TỔNG HỢP)
+  "🚦 2 PHA: N ✅ trong Ms (TB x tin/s · ĐỈNH 10 s: y tin = z tin/s) · sau ✅ cuối
+   còn K ❌ — chuỗi ❌ dài nhất … ⇒ phần đuôi lô chỉ CÀY LỖI, muốn nhanh phải cắt
+   số ca lỗi, KHÔNG phải tăng làn"
+  (ĐỈNH là cửa sổ trượt 10 giây THẬT, không phải trung bình gọi nhầm là đỉnh.)
+
+KHÔNG đổi một lần gửi nào: fetch 15=15 · reply_inbox 10=10 · scheduleBuRetry 16=16
+· markDelivered 24=24 · acquireOutbound 12=12 · apiSendLane 1=1 · setLimit 1=1
+· publish 5=5 · logFailGrouped 61=61 · API_SEND_PARALLEL vẫn 96 · stable md5 không đổi.
+
+CẦN BẠN QUYẾT (em không tự đổi pacing):
+  (a) bỏ 200 ca DÒ Extension mỗi lô cho nhóm đã đo 0 % cứu được;
+  (b) nhớ chat đã bị FB từ chối ở lô trước để lô sau KHÔNG thử lại (giảm thẳng 27,5 %
+      khối lượng, nhưng có thể bỏ sót ca FB đổi ý).
 
 ════════════════════════════════════════════════════════════════════
 W138 — "GỬI CHẬM KHI GỬI TIN TRONG 24H": ĐO RA NGUYÊN NHÂN
@@ -164,7 +201,8 @@ CÁCH ĐỌC DÒNG TỔNG HỢP SAU KHI CẬP NHẬT
 NGHIỆM THU
 ════════════════════════════════════════════════════════════════════
 
-  node tools/test-w138.mjs          → 35 đạt · 0 hỏng  (đọc lại chính HAR)
+  node tools/test-w139.mjs          → 38 đạt · 0 hỏng  (phát lại log thật)
+  node tools/test-w138.mjs          → 50 đạt · 0 hỏng  (đọc lại chính HAR)
   node tools/test-w137.mjs          → 54 đạt · 0 hỏng
   node tools/test-w136.mjs  (w136)  → 29 đạt · 0 hỏng
   node tools/test-w133.mjs  (w136)  → 25 đạt · 0 hỏng
@@ -174,11 +212,11 @@ Test bóc NGUYÊN VĂN hàm từ file phát hành rồi chạy trên ca dựng t
 của log 08:22 / 08:30, và đối chứng số lệnh gửi với bản W136 trước khi sửa.
 
 ════════════════════════════════════════════════════════════════════
-VÌ SAO SỐ HIỆU LỆCH (w136 nhưng version 1.93.16-W200.138)
+VÌ SAO SỐ HIỆU LỆCH (w136 nhưng version 1.93.17-W200.139)
 ════════════════════════════════════════════════════════════════════
 
 w136 là bản phát hành chính đang dùng; W136 → W137 chỉ sửa phần ĐẾM và phần
 ĐỌC lịch sử, không đổi đường gửi, nên bản vá được áp TRỰC TIẾP vào
 release/botfake-ext-w136/ theo đúng yêu cầu "sửa trực tiếp trên bản mới".
-Số hiệu trong file (1.93.16-W200.138-QUEUEFIX) là số THẬT đang chạy — đối
+Số hiệu trong file (1.93.17-W200.139-PHASESPLIT) là số THẬT đang chạy — đối
 chiếu ở tiêu đề panel và ở dòng 🌊 WAVE.

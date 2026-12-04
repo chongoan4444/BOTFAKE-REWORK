@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BOTFAKE LITE (Wave 200 · Tab + Clipboard)
 // @namespace    salescript
-// @version      1.93.16-w200.138-queuefix
+// @version      1.93.17-w200.139-phasesplit
 // @description  BOTFAKE — nền v1.91.72 Tab + Clipboard, điều phối Wave 200 cục bộ trong tab Pancake (4 làn chính + 2 làn bù song song).
 // @author       SALESCRIPT
 // @match        https://pancake.vn/*
@@ -62,7 +62,7 @@
   /* ============================ HẰNG SỐ ============================ */
 
   const PANEL_ID = 'ssb-root';          // ssb = SaleScript Bulk — không đụng pk-*/adj-*/pancake-* của script khác
-  const APP_VERSION = '1.93.16-W200.138-QUEUEFIX'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
+  const APP_VERSION = '1.93.17-W200.139-PHASESPLIT'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
   const STYLE_ID = 'ssb-style';
 
   const MAX_NAME_LIST = 12;             // số tên hiển thị khi xác nhận
@@ -10382,6 +10382,45 @@
    * Nay: ca đã bị FB từ chối dứt khoát KHÔNG vào "cần gửi tay" nữa; chúng được đếm riêng và
    * in thành mục "⛔ FB BÁO KHÔNG NHẬN — ĐỪNG gửi tay" (chỉ để đối soát, không mời bấm).
    * KHÔNG đổi lần gửi nào. */
+  /* ═══ [W139] "TƯỜNG ❌": TỐC ĐỘ SỤP VỀ 0 KHI FB BẮT ĐẦU TỪ CHỐI HÀNG LOẠT ═══
+   * ĐO ĐƯỢC (log 04/12 09:20:51, lô 4 629 chat, bản 1.93.16):
+   *   · 0–237 s : **3 355 ✅ / 5 ❌** (99,85 % thành công) — gồm cả phần gửi ẢNH
+   *   · 237–324 s: **1 265 ❌ liên tiếp, 0 ✅** — 87 s cuối lô không cứu được ca nào
+   *   · tốc độ đỉnh 22,9 tin/s (1 374 tin/phút); sau tường 15,2 dòng/s, 100 % là ❌
+   * ⇒ Lô "chậm" KHÔNG phải vì gửi ảnh: ảnh đi ở giai đoạn 99,85 % thành công.
+   *   Lô chậm vì 87 s cuối chỉ CÀY LỖI. Số ca lỗi đó chính là 27,5 % (1 271/4 629).
+   * Hai bộ đếm dưới đây chỉ ĐẾM để dòng ⏱ tách được 2 pha — không đổi nhánh nào. */
+  const phaseStat = { okFirstAt: 0, okLastAt: 0, okCount: 0, failFirstAt: 0, failCount: 0,
+    wallRun: 0, wallRunMax: 0, wallFromAt: 0,
+    okTimes: [], peak10: 0, peak10At: 0 };   // mốc ✅ gần đây, để tính ĐỈNH 10 s thật
+  /* ĐỈNH = số ✅ nhiều nhất trong MỘT cửa sổ 10 giây thật (cửa sổ trượt).
+   * KHÔNG dùng `okCount / (okLast − okFirst)` mà gọi là "đỉnh" — đó là TRUNG BÌNH, đã từng viết
+   * sai nhãn như vậy ở test-w138 (in "TB/p50" cho một con số trung bình) và bị bắt. */
+  const PHASE_PEAK_WIN = 10000;
+  function notePhase(tag, tNow) {
+    const t = tNow || Date.now();
+    if (tag === 'ok') {
+      phaseStat.okCount++;
+      if (!phaseStat.okFirstAt) phaseStat.okFirstAt = t;
+      phaseStat.okLastAt = t;
+      phaseStat.wallRun = 0;                 // có ✅ ⇒ đứt "tường"
+      const A = phaseStat.okTimes;
+      A.push(t);
+      /* Bỏ mốc cũ hơn 2× cửa sổ ⇒ mảng luôn nhỏ (≈ 2 s × tốc độ), không phình ở lô 100 000 tin. */
+      while (A.length && t - A[0] > PHASE_PEAK_WIN * 2) A.shift();
+      let j = A.length - 1, cnt = 0;
+      while (j >= 0 && t - A[j] <= PHASE_PEAK_WIN) { cnt++; j--; }
+      if (cnt > phaseStat.peak10) { phaseStat.peak10 = cnt; phaseStat.peak10At = t; }
+    } else if (tag === 'fail') {
+      phaseStat.failCount++;
+      if (!phaseStat.failFirstAt) phaseStat.failFirstAt = t;
+      phaseStat.wallRun++;
+      if (phaseStat.wallRun > phaseStat.wallRunMax) {
+        phaseStat.wallRunMax = phaseStat.wallRun;
+        phaseStat.wallFromAt = t;
+      }
+    }
+  }
   const fbDeadList = [];                       // chat FB đã báo dứt khoát không nhận
   const fbDeadIds = new Set();
   function noteFbDead(cid, why) {
@@ -10957,7 +10996,23 @@
             ? ' | ⏱ Phát lệnh ' + (Math.round(dispatchMs / 100) / 10) + 's'
               + ' · chờ xác nhận ' + (Math.round(confirmMs / 100) / 10) + 's'
               + ' · tổng ' + elapsedSec + 's'
-            : ' | ⏱ Tổng thời gian: ' + elapsedSec + 's'));
+            : ' | ⏱ Tổng thời gian: ' + elapsedSec + 's')
+          /* [W139] TÁCH 2 PHA — để "chậm" không còn bị quy oan cho ảnh hay cho số làn.
+           * Chỉ in khi có cả ✅ và ❌ (lô toàn ✅ thì không có gì để tách). */
+          + (() => {
+            const P = phaseStat;
+            if (!P.okCount || !P.failCount || !P.okLastAt || !P.okFirstAt) return '';
+            const spanOk = Math.max(1, P.okLastAt - P.okFirstAt) / 1000;
+            return ' | 🚦 2 PHA: ' + P.okCount + ' ✅ trong ' + Math.round(spanOk) + 's'
+              + ' (TB ' + (Math.round(10 * P.okCount / spanOk) / 10) + ' tin/s'
+              + (P.peak10 ? ' · ĐỈNH 10 s: ' + P.peak10 + ' tin = ' + (Math.round(P.peak10 * 10) / 10) + ' tin/s' : '') + ')'
+              + ' · sau ✅ cuối còn ' + P.failCount + ' ❌'
+              + (P.wallRunMax >= 20
+                ? ' — chuỗi ❌ dài nhất ' + P.wallRunMax + ' ca liên tiếp (từ +'
+                  + Math.round((P.wallFromAt - (P.okFirstAt - 0)) / 1000) + 's tính từ ✅ đầu)'
+                  + ' ⇒ phần đuôi lô chỉ CÀY LỖI, muốn nhanh phải cắt số ca lỗi, KHÔNG phải tăng làn'
+                : '');
+          })());
         logLine('⚡ TỐC ĐỘ: ' + (dispatchMs
           ? 'PHÁT ' + c.total + ' lệnh trong ' + (Math.round(dispatchMs / 100) / 10) + 's = '
             + dispatchPerSec.toFixed(2) + '/giây (' + (dispatchPerSec * 60).toFixed(0) + '/phút) · đuôi xác nhận ' + (Math.round(confirmMs / 100) / 10) + 's · '
@@ -11280,6 +11335,9 @@
       if (!last || last.by !== ch || (tNow - last.t) > 2000) {
         hist.push({ t: tNow, by: ch });
         if (hist.length > 20) hist.shift();
+        /* [W139] Nuôi bộ đếm pha bằng ĐÚNG chỗ ghi ✅ vào sổ kiểm chứng ⇒ tốc độ đỉnh trên màn
+         * hình và số dòng ✅ trong .txt luôn cùng nguồn. Chỉ ĐẾM (lần xuất hiện đầu của chat). */
+        try { notePhase('ok', tNow); } catch (ePh2) { /* ignore */ }
         auditPush('✅', convId, '', 'đánh dấu ĐÃ TỚI NƠI qua ' + ch);
       }
     } catch (e0) { /* ignore */ }
@@ -15706,6 +15764,24 @@
     //   12:30:51 ✅ đánh dấu ĐÃ TỚI NƠI qua ext       ← markDelivered
     // Đây KHÔNG phải gửi trùng (một lần gửi, một tin), chỉ là ghi 2 dòng. Thứ tự hai dòng đảo
     // nhau giữa các ca ⇒ không thể sửa bằng cách so thời gian ở chỗ khác.
+    /* [W139] Nuôi bộ đếm pha bằng ĐÚNG nhãn của dòng sổ kiểm chứng ⇒ số trên màn hình và số
+     * trong .txt luôn cùng nguồn (không đếm riêng ở chỗ khác rồi lệch nhau). */
+    try { notePhase(tag === '✅' ? 'ok' : 'fail', Date.now()); } catch (ePh) { /* ignore */ }
+    /* ═══ [W139] MỤC "⛔ FB BÁO KHÔNG NHẬN" IN 0 CHAT TRONG KHI CÓ 1 072 CA ═══
+     * ĐO ĐƯỢC (log 04/12 09:20:51, lô 4 629 chat):
+     *   · 1 072 ca ❌ với lý do "Socket: FB từ chối lần 1" + 197 ca "Extension: người này hiện
+     *     không có mặt" = **1 269 ca đã hết đường**;
+     *   · TỔNG HỢP in `⛔ FB BÁO KHÔNG NHẬN (0 chat)` và `🖐 CẦN GỬI TAY: 3 chat`;
+     *   ⇒ **1 269 ca rơi khỏi MỌI danh sách** — không ở "cần gửi tay", không ở "FB báo không
+     *     nhận" ⇒ người dùng không có cách nào nhìn thấy chúng để đối soát.
+     * GỐC: `noteFbDead()` chỉ được gọi ở 2 chỗ (API `recipientUnavailable` và nhánh chốt ❌ khi
+     * đã có `fbRejectedIds`), còn nhánh chốt ❌ TRỰC TIẾP vì FB từ chối (dòng ~5 726 và ca
+     * Extension "không có mặt") thì KHÔNG gọi ⇒ sổ rỗng.
+     * Nay: đẩy vào sổ ngay tại đây theo ĐÚNG lý do, giữ nguyên nhãn ❌ và số đếm lỗi.
+     * KHÔNG đổi một lần gửi nào, KHÔNG đổi cách tính ✅/❌. */
+    if (tag === '❌' && cid && /FB từ chối|hiện không có mặt|KHÔNG NHẬN/i.test(String(display))) {
+      try { noteFbDead(cid, display); } catch (eFd) { /* ignore */ }
+    }
     if (!noAudit) auditPush(tag, cid, name, display);   // sổ kiểm chứng: KHÔNG gộp, ghi trước khi gộp màn hình
     const k = groupKeyOf(tag, display);
     const now = Date.now();

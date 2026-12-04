@@ -214,7 +214,8 @@ section('E. KHÔNG ĐỔI ĐƯỜNG GỬI (đối chứng W137 trước khi sử
     ok('số lời gọi setLimit của làn API không tăng', cnt(base, 'apiSendLane.setLimit(') === cnt(src, 'apiSendLane.setLimit('),
       cnt(base, 'apiSendLane.setLimit(') + ' → ' + cnt(src, 'apiSendLane.setLimit('));
   }
-  ok('APP_VERSION đã bump lên W138', /W200\.138-QUEUEFIX/.test(src));
+  /* W138 là MỐC TỐI THIỂU — các bản sau (W139…) vẫn phải giữ nguyên 6 vá của W138. */
+  ok('APP_VERSION đã bump lên W138 trở lên', /W200\.13[89]-[A-Z]+/.test(src));
 }
 
 console.log('\n' + (fail ? '❌ W138: ' + pass + ' đạt · ' + fail + ' hỏng' : '✅ W138: ' + pass + ' đạt · 0 hỏng'));

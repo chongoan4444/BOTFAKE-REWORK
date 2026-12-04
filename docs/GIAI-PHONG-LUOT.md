@@ -1208,3 +1208,75 @@ dùng mốc tuyệt đối, (b) hàm cho ra 78 khi bỏ mốc tuyệt đối, đ
 
 **Bài học lặp lại lần thứ tư trong hồ sơ này:** một con số đẹp không phải bằng chứng. Cùng họ với
 "9 mẫu ⇒ 0 tin/giây", "13/36 request ⇒ 36 %", "chỉ cần cắt làn cho khớp cửa sổ 12 s".
+
+## 9.20 — W139 "lô 4 629 chat: chậm ở đâu". Đo trên log thật, tách 2 pha.
+
+Log: `botfake-log-20261204-092051.txt`, bản **1.93.16-W200.138**, 4 629 chat, page có **1 ảnh**
+("câu 106 · 1 đoạn, 1 ảnh"). Người dùng: *"tốc độ nói chung là chậm, gửi 10–20k tin chắc mất cả tiếng"*.
+
+### Số đo (đếm từ 5 093 dòng sổ kiểm chứng, không lấy từ dòng tự khai)
+
+| | |
+|---|---|
+| ✅ thành công | **3 355 / 4 629 = 72,5 %** (Socket 3 354 · API 1) |
+| ❌ lỗi | **1 271 (27,5 %)** — khớp dòng TỔNG HỢP, sổ đếm đúng |
+| thời gian | **324,3 s** · phát lệnh 326 s |
+| **ĐỈNH 10 giây** (cửa sổ trượt) | **262 tin = 26,2 tin/s** |
+| TB toàn lô | 14,1 tin/s (3 355 tin / 238 s) |
+
+**Phân bố theo thời gian — đây là chỗ quyết định:**
+
+| pha | ✅ | ❌ | kết luận |
+|---|---|---|---|
+| 0 → 237 s (73 % thời gian) | **3 355** | **5** | 99,85 % thành công, đỉnh 26,2 tin/s |
+| 237 → 324 s (27 % thời gian) | **0** | **1 265** | chuỗi ❌ dài **1 265 ca liên tiếp**, 15,2 dòng/s, **không một ca nào thành công** |
+
+### Kết luận 1 — ẢNH KHÔNG PHẢI nguyên nhân
+Ảnh đi ở pha đạt **99,85 % thành công / 26,2 tin/s**. Nếu ảnh chậm, con số đó không thể cao như vậy.
+Chậm nằm ở **27 % thời gian cuối lô, nơi 100 % là ❌**.
+
+### Kết luận 2 — "10–20k tin mất cả tiếng" chỉ đúng NẾU tỉ lệ lỗi vẫn 27,5 %
+
+Ngoại suy từ chính đỉnh đo được (không phải cảm tính):
+
+| khối lượng | ở ĐỈNH 26,2 tin/s | ở TB 14,1 tin/s |
+|---|---|---|
+| 10 000 tin | **≈ 6,4 phút** | ≈ 11,8 phút |
+| 20 000 tin | **≈ 12,7 phút** | ≈ 23,6 phút |
+
+⇒ Cả hai đều **dưới một tiếng**. Cái làm "mất cả tiếng" là **phần cày ca chết**: 27,5 % ca lỗi
+kéo theo 87 s cuối lô chỉ toàn ❌. Muốn nhanh hơn thì phải **cắt số ca lỗi**, không phải tăng làn
+(tăng làn chỉ đẩy nhanh cả phần lỗi, và mỗi ca lỗi vẫn tốn 2 lần thử + kiểm chứng).
+
+### Lỗi gì? (đếm theo nhóm, log này)
+| ca | lý do |
+|---|---|
+| **1 072** | `Socket: FB từ chối lần 1` — FB trả lời dứt khoát, không bắn lại Socket, Ext đã đóng ngân sách |
+| **197** | `Extension: Người này hiện không có mặt` |
+| 2 | `Ext: Không tìm thấy thread_id \| socket: không gid` |
+
+### Kết luận 3 — 1 269 ca RƠI KHỎI MỌI DANH SÁCH (lỗi thật, đã vá)
+TỔNG HỢP in `⛔ FB BÁO KHÔNG NHẬN: 0 chat` **trong khi có 1 269 ca đã hết đường**, và
+`🖐 CẦN GỬI TAY: 3 chat`. Gốc: `noteFbDead()` chỉ được gọi ở 2 chỗ, còn **nhánh chốt ❌ trực tiếp**
+vì FB từ chối thì không gọi ⇒ sổ rỗng ⇒ người dùng không có cách nào đối soát 1 269 ca đó.
+Nay đẩy vào sổ **ngay tại chỗ chốt ❌**, giữ nguyên nhãn ❌ và số đếm lỗi.
+
+### Đã sửa (W139) — chỉ ĐẾM và IN
+① `phaseStat` + `notePhase()` nối vào **đúng chỗ ghi sổ** (`markDelivered` cho ✅, `logFailGrouped` cho ❌) ⇒ một nguồn số.
+② Dòng `⏱` in thêm **`🚦 2 PHA`**: số ✅ · TB tin/s · **ĐỈNH 10 s** (cửa sổ trượt thật) · số ❌ sau ✅ cuối · chuỗi ❌ dài nhất + câu kết luận.
+③ Vá sổ "FB BÁO KHÔNG NHẬN" cho nhánh chốt ❌ trực tiếp.
+
+**Không đổi một lần gửi nào:** `fetch` 15=15 · `reply_inbox` 10=10 · `scheduleBuRetry` 16=16 ·
+`markDelivered` 24=24 · `acquireOutbound` 12=12 · `apiSendLane` 1=1 · `setLimit` 1=1 ·
+`publish` 5=5 · `logFailGrouped` 61=61 · `API_SEND_PARALLEL` vẫn 96 · `stable` md5 không đổi.
+
+**Nghiệm thu:** `test-w139` **38/38** (phát lại chính log này qua mã đã ship: ra đúng 3 355 ✅ /
+1 271 ❌ / đỉnh 262 / chuỗi ❌ 1 265) · w138 50/50 · w137 54/54 · w136 29/29 · w133 25/25 · verify 453/453.
+
+### CÒN LẠI — cần quyết định của người dùng, KHÔNG tự sửa
+1 072 ca "FB từ chối" là **tín hiệu thật từ FB**, không phải lỗi script. Script đã đi đúng: không
+bắn lại Socket (0/72 cứu được), Ext đã đóng ngân sách sau 200 ca cứu 0. Nhưng có **2 hướng tăng
+tốc** cần duyệt riêng vì đụng pacing/quy tắc gửi:
+- **(a)** chốt ❌ ngay từ lần từ chối đầu cho nhóm đã đo 0 % cứu được (bỏ hẳn 200 ca dò Ext mỗi lô);
+- **(b)** ngừng *thử* nhóm chat đã từ chối ở lô trước (nhớ theo `thread_id` qua localStorage) —
+  giảm thẳng 27,5 % khối lượng, nhưng phải chấp nhận "có thể bỏ sót ca FB đổi ý".
