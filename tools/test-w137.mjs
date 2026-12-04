@@ -282,7 +282,7 @@ section('H. KHÔNG ĐỔI ĐƯỜNG GỬI (đối chứng với bản W136 TRƯ�
       return fs.readFileSync(a, 'utf8') === fs.readFileSync(b, 'utf8');
     })());
   }
-  ok('APP_VERSION đã bump lên W137', /W200\.137-COUNTFIX/.test(src));
+  ok('APP_VERSION đã bump lên W137 trở lên', /W200\.(137-COUNTFIX|13[89]-[A-Z]+)/.test(src));
 }
 
 console.log('\n' + (fail ? '❌ W137: ' + pass + ' đạt · ' + fail + ' hỏng' : '✅ W137: ' + pass + ' đạt · 0 hỏng'));

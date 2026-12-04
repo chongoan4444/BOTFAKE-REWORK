@@ -1,5 +1,5 @@
-BOTFAKE — W137 "ĐẾM ĐÚNG"
-1.93.15-W200.137-COUNTFIX
+BOTFAKE — W138 "CHẬM Ở ĐÂU"
+1.93.16-W200.138-QUEUEFIX
 ════════════════════════════════════════════════════════════════════
 
 CÁCH DÙNG
@@ -8,6 +8,55 @@ CÁCH DÙNG
 
   ĐÂY LÀ BẢN DUY NHẤT NÊN DÙNG. Các folder w133/w134/w135 là bản cũ, giữ để đối
   chiếu. (w136 nay chứa chính W137 — xem "VÌ SAO SỐ HIỆU LỆCH" ở cuối file.)
+
+════════════════════════════════════════════════════════════════════
+W138 — "GỬI CHẬM KHI GỬI TIN TRONG 24H": ĐO RA NGUYÊN NHÂN
+════════════════════════════════════════════════════════════════════
+
+Câu hỏi: lô toàn chat TRONG 24h chậm 17–40× so với lô đi Socket.
+
+  03/12 (10 434 chat, API 1 · Socket 5 039)   → 203,8/giây
+  01/12 (   611 chat, API 494 · Socket 35)    →   5,19/giây
+  01/12 (   623 chat, API 586 · Socket 36)    →   5,61/giây
+  04/12 (   191 chat, API 168 · Socket 21)    →   5,46/giây
+
+ĐO TỪ send400.har (đúng 1 lượt: 170 ca / 15,4 s), 170 POST /messages:
+
+  · blocked (CHỜ ỐNG trong trình duyệt)  p50 16 805 ms · p90 18 188 ms
+  · wait    (server Pancake xử lý)       p50  1 114 ms
+  · chờ ống chiếm                        91,7 % thời gian request
+  · số request THẬT SỰ nằm trên dây       4–7  (không phải 96)
+  · cùng lúc: fill_admin_name (191 req, CÙNG host)  p50 40 ms
+
+  ⇒ Chậm KHÔNG phải do server Pancake, KHÔNG do mạng, KHÔNG do làn Socket.
+  ⇒ "Trần 6 ống của Chrome" là SỐ SAI với host này: đo được 7 request cùng lúc
+    và 13,0 ống thực dùng ⇒ kẹp làn 96 → 6 sẽ BÓP thông lượng, không cứu gì.
+
+LỖI THỨ TƯ CỦA BỘ ĐO (lý do 41/41 log in "entry 0"):
+  startApiProtoObserver() được viết ở W126 nhưng KHÔNG CÓ MỘT LỜI GỌI NÀO.
+  Đường dự phòng cũng mù: nó hỏi Resource Timing ngay sau khi fetch resolve
+  (entry chưa ghi) và 191 fill_admin_name/lượt đã đẩy hết entry ra khỏi buffer.
+
+ĐÃ SỬA
+  ① Bật THẬT bộ đo ở đầu lượt + đếm resource cùng host.
+  ② Dòng 🔌 in LÝ DO cụ thể khi chưa đo được.
+  ③ KHÔNG tự kẹp làn API về 6 nữa (mặc định giữ 96) — theo đúng số đo.
+  ④ Ô mới "🚧 Ép 6 ống (để đo)" — MẶC ĐỊNH TẮT. Bật để so blocked p50 giữa
+     làn 96 và làn 6 trên cùng một lô. Đây là PHÉP ĐO, không phải bản tối ưu.
+  ⑤ TỔNG HỢP in thêm: "🚧 XẾP HÀNG (chờ ống HTTP) TB/p50 … · server TB …"
+     kèm câu kết luận phân biệt 2 tầng, chỉ in khi ≥ 8 mẫu.
+
+CÁCH DÙNG ĐỂ CHỐT NGUYÊN NHÂN (1 lần chạy):
+  Chạy 1 lô ~200–600 chat trong 24h với ô 🚧 TẮT  → ghi blocked p50 + tốc độ chốt
+  Chạy lô tương đương với ô 🚧 BẬT                → so 2 số
+    · blocked p50 GIẢM MẠNH, tốc độ không giảm  ⇒ nguyên nhân là hàng đợi
+      request trong trình duyệt → tối ưu bằng cách giảm SỐ REQUEST.
+    · blocked p50 KHÔNG đổi                     ⇒ không phải số ống; hướng đúng là
+      giảm số request (vd gộp fill_admin_name / bỏ lời gọi thừa), KHÔNG tăng làn.
+
+KHÔNG ĐỔI ĐƯỜNG GỬI: fetch 15=15 · reply_inbox 10=10 · scheduleBuRetry 16=16
+· markDelivered 24=24 · acquireOutbound 12=12 · apiSendLane 1=1 · setLimit 1=1
+· publish 5=5 · stable md5 không đổi.
 
 ════════════════════════════════════════════════════════════════════
 VẤN ĐỀ: 6 CON SỐ IN RA KHÔNG KHỚP SỰ THẬT + 2 LỖ HỔNG CỦA CƠ CHẾ ĐO
@@ -115,6 +164,7 @@ CÁCH ĐỌC DÒNG TỔNG HỢP SAU KHI CẬP NHẬT
 NGHIỆM THU
 ════════════════════════════════════════════════════════════════════
 
+  node tools/test-w138.mjs          → 35 đạt · 0 hỏng  (đọc lại chính HAR)
   node tools/test-w137.mjs          → 54 đạt · 0 hỏng
   node tools/test-w136.mjs  (w136)  → 29 đạt · 0 hỏng
   node tools/test-w133.mjs  (w136)  → 25 đạt · 0 hỏng
@@ -124,11 +174,11 @@ Test bóc NGUYÊN VĂN hàm từ file phát hành rồi chạy trên ca dựng t
 của log 08:22 / 08:30, và đối chứng số lệnh gửi với bản W136 trước khi sửa.
 
 ════════════════════════════════════════════════════════════════════
-VÌ SAO SỐ HIỆU LỆCH (w136 nhưng version 1.93.15-W200.137)
+VÌ SAO SỐ HIỆU LỆCH (w136 nhưng version 1.93.16-W200.138)
 ════════════════════════════════════════════════════════════════════
 
 w136 là bản phát hành chính đang dùng; W136 → W137 chỉ sửa phần ĐẾM và phần
 ĐỌC lịch sử, không đổi đường gửi, nên bản vá được áp TRỰC TIẾP vào
 release/botfake-ext-w136/ theo đúng yêu cầu "sửa trực tiếp trên bản mới".
-Số hiệu trong file (1.93.15-W200.137-COUNTFIX) là số THẬT đang chạy — đối
+Số hiệu trong file (1.93.16-W200.138-QUEUEFIX) là số THẬT đang chạy — đối
 chiếu ở tiêu đề panel và ở dòng 🌊 WAVE.

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BOTFAKE LITE (Wave 200 · Tab + Clipboard)
 // @namespace    salescript
-// @version      1.93.15-w200.137-countfix
+// @version      1.93.16-w200.138-queuefix
 // @description  BOTFAKE — nền v1.91.72 Tab + Clipboard, điều phối Wave 200 cục bộ trong tab Pancake (4 làn chính + 2 làn bù song song).
 // @author       SALESCRIPT
 // @match        https://pancake.vn/*
@@ -62,7 +62,7 @@
   /* ============================ HẰNG SỐ ============================ */
 
   const PANEL_ID = 'ssb-root';          // ssb = SaleScript Bulk — không đụng pk-*/adj-*/pancake-* của script khác
-  const APP_VERSION = '1.93.15-W200.137-COUNTFIX'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
+  const APP_VERSION = '1.93.16-W200.138-QUEUEFIX'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
   const STYLE_ID = 'ssb-style';
 
   const MAX_NAME_LIST = 12;             // số tên hiển thị khi xác nhận
@@ -7492,6 +7492,19 @@
    * Đây là ĐIỀU TIẾT, không phải đường gửi mới: không thêm lệnh gửi nào, không đổi
    * thứ tự kênh, không đổi phán quyết ✅/❌/⚠ của bất kỳ chat nào. */
   const HTTP1_MAX_CONNECTIONS = 6;   // trần kết nối/cùng host của Chrome cho HTTP/1.1
+  /* ═══ [W138] ÉP 6 ỐNG — ĐỂ ĐO, KHÔNG PHẢI ĐỂ TỐI ƯU ═══
+   * ĐO ĐƯỢC trên send400.har (đúng 1 lượt, 170 ca, 15,4 s): `/messages` chỉ có **4–7 request
+   * nằm trên dây cùng lúc** dù làn đặt 96 ⇒ Chrome cấp ~13 ống cho host này, và làn 96 đã
+   * vượt trần đó từ lâu. `blocked` p50 = 16 805 ms (thời gian CHỜ ỐNG), server chỉ 1 114 ms.
+   * ⇒ Nới làn KHÔNG nhanh hơn; còn "kẹp về 6" chỉ có nghĩa nếu trần thật là 6 — mà không phải.
+   * Vì vậy KHÔNG tự kẹp. Thay vào đó cho phép BẬT ĐỂ ĐO: mục đích là so `blocked` p50 giữa
+   * làn 96 và làn 6 trên cùng một lô. Nếu blocked KHÔNG giảm khi làn = 6 thì giả thuyết
+   * "xếp hàng ở tầng connection" SAI và phải đi tìm chỗ khác (giữ lại 1 lần đo, không suy đoán).
+   * Mặc định TẮT — đổi cờ dưới đây hoặc tick ô trong panel. */
+  const API_H11_FORCE6_LS = 'ssb_api_force6';
+  function apiForce6On() {
+    try { return localStorage.getItem(API_H11_FORCE6_LS) === '1'; } catch (e) { return false; }
+  }
   const apiProtoCtl = {
     h2: 0, h11: 0, unknown: 0,     // số mẫu theo giao thức
     blockedMsTotal: 0, blockedN: 0, blockedMax: 0, // thời gian XẾP HÀNG (requestStart − startTime)
@@ -7499,6 +7512,13 @@
     cappedAt: 0,                   // 0 = chưa kẹp; >0 = làn trần đã bị kẹp xuống mức này
     lastChangeAt: 0,
     seen: 0,                       // số entry Resource Timing đã đọc (để biết bộ đo CÓ CHẠY)
+    /* [W138] SỐ REQUEST `/messages` NẰM TRÊN DÂY CÙNG LÚC — con số quyết định "trần ống".
+     * Không thể suy từ `blocked` (blocked là chờ, không phải đang chạy). Cách đo: mỗi entry có
+     * khoảng THẬT SỰ chiếm ống = [requestStart, responseStart + responseEnd−responseStart] tức
+     * `[requestStart, responseEnd]` theo đồng hồ tương đối; tính chồng nhau cực đại trong lượt.
+     * Đây đúng là cách đã dùng để bác bỏ `send400.har` ⇒ script dùng CÙNG công thức với HAR,
+     * để số trong log so được trực tiếp với số đã đo ngoài. */
+    onAirMax: 0, onAirN: 0, _onAir: [],
     since: 0,                      // [W125] epoch lúc bắt đầu lượt: chỉ nhận mẫu SINH RA sau mốc này
     byProto: {},                   // [W126] đếm theo TỪNG giá trị nextHopProtocol đo được (kể cả rỗng)
   };
@@ -7513,7 +7533,16 @@
    * `observe({ buffered: true })` nhận được MỌI entry kể từ lúc trang mở, không bị
    * giới hạn 250. Đây là nguồn duy nhất đáng tin cho lô lớn.
    * KHÔNG đọc số gì khác từ đây, KHÔNG chặn đường gửi. */
-  const apiProtoObs = { started: false, fail: '' };
+  const apiProtoObs = { started: false, fail: '', startedAt: 0 };
+  /* ═══ [W138] BỘ ĐO GIAO THỨC CHƯA BAO GIỜ ĐƯỢC BẬT — 0 MẪU TRONG *MỌI* LOG ═══
+   * ĐO ĐƯỢC: 41/41 file log của người dùng đều in
+   *   `🔌 GIAO THỨC: CHƯA ĐO ĐƯỢC (entry 0)` / `chưa có mẫu`
+   * ⇒ `applyApiProtoCap()` KHÔNG BAO GIỜ chạy (`h2 + h11 < 8` luôn đúng) ⇒ làn API luôn 96.
+   * GỐC: hàm `startApiProtoObserver()` được KHAI BÁO nhưng **không nơi nào gọi**. Đường dự phòng
+   * `noteApiProtocol()` cũng không đo được: nó gọi `getEntriesByType('resource')` ngay sau khi
+   * `fetch` resolve — lúc đó entry Resource Timing CHƯA được ghi (Chrome ghi SAU microtask), và
+   * buffer 250 entry bị `fill_admin_name` (191 request/lượt) đẩy hết.
+   * NAY: gọi thật ở đầu lượt + gọi lại sau mỗi request như cũ. KHÔNG đổi đường gửi. */
   function startApiProtoObserver() {
     if (apiProtoObs.started) return true;
     try {
@@ -7543,7 +7572,21 @@
   function takeApiProtoEntry(en) {
     try {
       if (!en || en._bfSeen) return;
-      if (!/\/messages(\?|$)/.test(en.name || '')) return;
+      const isMsg = /\/messages(\?|$)/.test(en.name || '');
+      /* ═══ [W138] ĐO CẢ CÁC REQUEST KHÁC CÙNG HOST — ĐỂ BIẾT "CÓ BAO NHIÊU ỐNG ĐANG MỞ".
+       * ĐO ĐƯỢC (send400.har = đúng 1 lượt gửi 170 ca trong 15,4 s):
+       *   • `/messages` (POST gửi tin): **chỉ 4–7 request THẬT SỰ nằm trên dây** cùng lúc
+       *     (phân bố 5:156 · 6:146 · 7:8 mốc thời gian), `blocked` p50 **16 805 ms**;
+       *   • `fill_admin_name` (side-effect, cùng host): p50 **40 ms**, đẩy lên **8 ứ** ống.
+       *   ⇒ Chrome cấp **≈13 ống** cho host này, không phải 6. Vì vậy "trần 6" là số SAI và
+       *   việc kẹp làn 96→6 sẽ KHÔNG cứu được gì — nó chỉ làm thông lượng tụt.
+       * Chỉ ĐẾM, không đổi gì: `byProto` đã có sẵn; thêm `hostSeen` để biết bộ đo CÓ CHẠY. */
+      if (!isMsg) {
+        if (en.name && /\.pancake\.vn\/|pancake\.vn\/api\//.test(String(en.name))) {
+          apiProtoCtl.hostSeen = (apiProtoCtl.hostSeen || 0) + 1;
+        }
+        return;
+      }
       /* [W126] BỘ LỌC DÙNG CHUNG cho CẢ HAI ĐƯỜNG (observer + dự phòng). Phải nằm ở đây,
        * không phải ở `noteApiProtocol()` — nếu để ở ngoài thì PerformanceObserver (đường
        * chính) sẽ nuốt cả entry của lượt trước ⇒ kẹp làn oan bằng số cũ.
@@ -7589,7 +7632,29 @@
         apiProtoCtl.waitMsTotal += wait;
         apiProtoCtl.waitN++;
       }
+      /* [W138] Khoảng THẬT SỰ chiếm ống = từ lúc request LÊN DÂY (`requestStart` — đã hết xếp
+       * hàng) đến lúc nhận xong (`responseEnd`). Bỏ `connectStart/domainLookup` vì đó là mở ống,
+       * không phải chiếm ống. Cắt theo `since` để không trộn lượt trước (đã lọc ở trên).
+       * Giữ tối đa 400 cặp cho mỗi lượt — đủ để tính đúng cực đại, không phình bộ nhớ. */
+      if (en.requestStart > 0 && en.responseEnd > en.requestStart) {
+        const arr = apiProtoCtl._onAir || (apiProtoCtl._onAir = []);
+        if (arr.length < 400) { arr.push([en.requestStart, 1]); arr.push([en.responseEnd, -1]); }
+        apiProtoCtl.onAirN = (apiProtoCtl.onAirN || 0) + 1;
+      }
     } catch (e) { /* ignore */ }
+  }
+  /** [W138] Tính số request NẰM TRÊN DÂY CÙNG LÚC cao nhất từ `_onAir` (sự kiện +1/−1 đã sắp
+   *  theo thời gian). Hàm THUẦN, không đọc/ghi state khác ⇒ test được bằng số đã biết.
+   *  Trả 0 khi chưa đủ mẫu. Dùng CÙNG công thức với lúc đo HAR ⇒ so được trực tiếp. */
+  function onAirPeak(pairs) {
+    if (!Array.isArray(pairs) || pairs.length < 2) return 0;   // 1 request = 2 mốc ⇒ peak 1
+    const ev = pairs.slice().sort((a, b) => (a[0] - b[0]) || (a[1] - b[1])); // kết thúc (−1) trước khi mở (+1)
+    let cur = 0, peak = 0;
+    for (let i = 0; i < ev.length; i++) {
+      cur += ev[i][1];
+      if (cur > peak) peak = cur;
+    }
+    return peak;
   }
   /** Đọc giao thức + thời gian xếp hàng của request VỪA xong, từ Resource Timing.
    *  `nextHopProtocol` là nguồn DUY NHẤT cho biết h2 hay http/1.1 — HAR của Chrome
@@ -7628,6 +7693,7 @@
     try { cap = (apiSendLane && typeof apiSendLane.getLimit === 'function') ? apiSendLane.getLimit() : 0; } catch (e) { cap = 0; }
     return {
       seen: C.seen || 0, h2: C.h2 || 0, h11: C.h11 || 0, unknown: C.unknown || 0,
+      onAirMax: onAirPeak(C._onAir), onAirN: C.onAirN || 0,
       blockedAvg: C.blockedN ? Math.round(C.blockedMsTotal / C.blockedN) : 0,
       blockedMax: C.blockedMax || 0,
       waitAvg: C.waitN ? Math.round(C.waitMsTotal / C.waitN) : 0, waitN: C.waitN || 0,
@@ -7639,18 +7705,27 @@
       if (typeof apiSendLane === 'undefined' || !apiSendLane || typeof apiSendLane.setLimit !== 'function') return;
       const C = apiProtoCtl;
       if (C.h2 + C.h11 < 8) return;              // chưa đủ mẫu ⇒ KHÔNG kết luận (giữ 96)
-      const wantH11 = C.h11 > C.h2;              // đa số là h1.1 ⇒ phải kẹp
-      const cap = wantH11 ? HTTP1_MAX_CONNECTIONS : API_SEND_PARALLEL;
+      const wantH11 = C.h11 > C.h2;              // đa số là h1.1
+      /* [W138] TRƯỚC ĐÂY: hễ đa số là h1.1 ⇒ kẹp 96 → 6. Nhưng ĐO ĐƯỢC (send400.har) là
+       * Chrome cấp ~13 ống cho host này ⇒ kẹp về 6 là tự bóp thông lượng mà `blocked` không
+       * giảm (nó do SỐ REQUEST ĐANG CHỜ, không do số ống). Vì vậy:
+       *   • mặc định: GIỮ 96 (chỉ báo cáo giao thức, không đổi làn);
+       *   • chỉ kẹp khi người dùng bật "ép 6 ống" (để ĐO, xem API_H11_FORCE6_LS). */
+      const cap = (wantH11 && apiForce6On()) ? HTTP1_MAX_CONNECTIONS : API_SEND_PARALLEL;
       if (cap === C.cappedAt) return;            // đã ở đúng mức
       C.cappedAt = cap;
       C.lastChangeAt = Date.now();
       apiSendLane.setLimit(cap);
       try {
         logLine(wantH11
-          ? ('⛔ Giao thức HTTP/1.1 (' + C.h11 + '/' + (C.h11 + C.h2) + ' mẫu) — kẹp làn API '
-             + API_SEND_PARALLEL + ' → ' + cap + '. Lý do: Chrome chỉ mở ' + HTTP1_MAX_CONNECTIONS
-             + ' kết nối/cùng host ⇒ làn lớn hơn chỉ xếp hàng (blocked TB '
-             + Math.round(C.blockedMsTotal / Math.max(1, C.blockedN)) + 'ms).')
+          ? ('⛔ Giao thức HTTP/1.1 (' + C.h11 + '/' + (C.h11 + C.h2) + ' mẫu) — '
+             + (cap === HTTP1_MAX_CONNECTIONS
+               ? 'ÉP làn API ' + API_SEND_PARALLEL + ' → ' + cap + ' (đang ĐO: nếu blocked p50 '
+                 + 'KHÔNG giảm thì xếp hàng không phải do số ống)'
+               : 'GIỮ làn API ' + cap + ' — KHÔNG kẹp về ' + HTTP1_MAX_CONNECTIONS
+                 + ' vì đo được Chrome cấp ~13 ống cho host này (send400.har: 4–7 request trên dây,'
+                 + ' blocked p50 16 805 ms) ⇒ kẹp về 6 chỉ bóp thông lượng')
+             + ' · blocked TB ' + Math.round(C.blockedMsTotal / Math.max(1, C.blockedN)) + 'ms.')
           : ('✅ Giao thức HTTP/2 (' + C.h2 + '/' + (C.h11 + C.h2) + ' mẫu) — mở làn API về '
              + cap + '. HTTP/2 dùng chung 1 kết nối nên làn lớn KHÔNG bị xếp hàng.'));
       } catch (eL) { /* ignore */ }
@@ -10905,6 +10980,25 @@
           + ' · FB báo không nhận được (đã đo): ' + sendDiag.recipientUnavailable
           + (sendDiag.sockRetryBudgetSkipped
             ? ' · bỏ thử lại Socket, CHƯA thử Extension: ' + sendDiag.sockRetryBudgetSkipped : '')
+          /* ═══ [W138] "GỬI CHẬM" PHẢI ĐỌC ĐƯỢC NGUYÊN NHÂN NGAY TRÊN DÒNG NÀY ═══
+           * ĐO ĐƯỢC (send400.har = 1 lượt 170 ca / 15,4 s, đa số là chat TRONG 24h):
+           *   · `blocked` (chờ ỐNG) p50 **16 805 ms** · p90 18 188 ms — chiếm 94 % thời gian;
+           *   · server chỉ **1 114 ms**; số request THẬT SỰ nằm trên dây chỉ **4–7**;
+           *   · cùng lúc `fill_admin_name` (side-effect, CÙNG HOST) p50 **40 ms**, 191 request.
+           * ⇒ Nút cổ chai là KHÂU XẾP HÀNG ỐNG HTTP của trình duyệt, không phải server Pancake,
+           *   không phải làn Socket, không phải số làn (làn 96 » trần ống ~13).
+           * Trước W138 script in `blocked TB` chung chung và KHÔNG BAO GIỜ in `blocked` p50 —
+           * nên chính tôi đã đọc sai thành "làn 96 tự xếp hàng". Nay in đủ 3 số + kết luận. */
+          + (apiProtoCtl.blockedN >= 8
+            /* Nhãn phải ĐÚNG thứ mình tính: đây là TRUNG BÌNH, không phải p50 (p50 chỉ có từ HAR).
+             * Kèm `thấy N resource cùng host` để nếu bộ đo vẫn mù thì thấy ngay con số 0. */
+            ? ' · 🚧 XẾP HÀNG: chờ ống TB ' + Math.round(apiProtoCtl.blockedMsTotal / apiProtoCtl.blockedN)
+              + 'ms (n=' + apiProtoCtl.blockedN + ') · server TB ' + Math.round(apiProtoCtl.waitMsTotal / Math.max(1, apiProtoCtl.waitN)) + 'ms'
+              + (C.onAirMax > 0 ? ' · trên dây cùng lúc max ' + C.onAirMax : '')
+              + ' ⇒ ' + (apiProtoCtl.blockedMsTotal > apiProtoCtl.waitMsTotal * 3
+                ? 'nút cổ chai là CHỜ ỐNG HTTP của trình duyệt (không phải server, không phải số làn)'
+                : 'server chậm hơn chờ ống — kiểm tra tải Pancake')
+            : '')
           + ' → trên nhóm ĐÃ ĐO là không nhận: ' + c.okTotal + '/'
           + Math.max(0, c.total - sendDiag.recipientUnavailable) + ' ('
           + (Math.max(0, c.total - sendDiag.recipientUnavailable)
@@ -11038,7 +11132,13 @@
            * Log 20:51 in "blocked TB/max 3/3ms · server TB 1120ms" từ ĐÚNG 1 entry —
            * đọc dễ tưởng "hết chặn, server chậm 1,1 s". Nay dưới 8 mẫu thì ghi rõ n=1.
            * (`nP` = số mẫu h2+h11; `API_PROTO_MIN_SAMPLES` = 8, cùng ngưỡng với applyApiProtoCap.) */
-          logLine('🔌 GIAO THỨC: ' + (nP ? ('h2 ' + C.h2 + ' · http/1.1 ' + C.h11) : ('CHƯA ĐO ĐƯỢC (entry ' + (C.seen || 0) + ')'))
+          /* [W138] LÝ DO CỤ THỂ khi chưa đo được — đừng để người đọc phải đoán.
+           * 41/41 log cũ in "CHƯA ĐO ĐƯỢC (entry 0)" vì bộ đo chưa từng được bật. Nay in
+           * trạng thái THAT của nó: đã bật chưa, lỗi gì, đã thấy bao nhiêu resource cùng host. */
+          const _whyNo = !apiProtoObs.started
+            ? ('bộ đo CHƯA bật' + (apiProtoObs.fail ? ' — ' + apiProtoObs.fail : ''))
+            : ('đã bật, chưa có mẫu /messages nào' + (C.hostSeen ? ' (thấy ' + C.hostSeen + ' resource cùng host)' : ''));
+          logLine('🔌 GIAO THỨC: ' + (nP ? ('h2 ' + C.h2 + ' · http/1.1 ' + C.h11) : ('CHƯA ĐO ĐƯỢC (entry ' + (C.seen || 0) + ' — ' + _whyNo + ')'))
             + (C.unknown ? (' · không rõ ' + C.unknown) : '')
             /* [W127] Dưới 8 mẫu thì KHÔNG in số như thể đại diện. Log 20:51 in
              * "blocked TB/max 3/3ms · server TB 1120ms" từ ĐÚNG 1 entry ⇒ dễ đọc thành
@@ -13148,6 +13248,13 @@
      *      tiên rời máy. Đây là chi phí CỐ ĐỊNH của lượt (chờ Socket sync, chờ warm-up), nên
      *      lô càng nhỏ càng bị nó chi phối — chính là hiện tượng "600 con lâu hơn 10k". */
     apiProtoCtl.since = Date.now();
+    /* [W138] BẬT BỘ ĐO GIAO THỨC THẬT (trước đây hàm có mà không ai gọi ⇒ 0 mẫu ở 41/41 log).
+     * Chỉ ĐỌC số; nếu trình duyệt không hỗ trợ thì `startApiProtoObserver()` trả false và
+     * `apiProtoObs.fail` ghi lý do — dòng 🔌 sẽ in ra lý do đó thay vì "CHƯA ĐO ĐƯỢC" chung chung. */
+    try { startApiProtoObserver(); } catch (eAPO) { /* đo hỏng không được làm hỏng lượt gửi */ }
+    apiProtoCtl.hostSeen = 0;
+    apiProtoCtl._onAir = [];      // [W138] mốc bật/tắt ống của lượt này
+    apiProtoCtl.onAirN = 0;
     waveDiag.startedAt = apiProtoCtl.since;
     waveDiag.firstFireAt = 0;
     // gửi theo từng nhóm nội dung (câu khác câu → chữ khác chữ)
@@ -14423,6 +14530,9 @@
               <label class="hint" style="display:flex;align-items:center;gap:4px;cursor:pointer" title="Bắn API không chờ server xác nhận — nhanh hơn hẳn; chat bị API từ chối rõ ràng sẽ tự bù Socket/Ext trong nền">
                 <input type="checkbox" id="ssb-quick" checked style="accent-color:#22c55e;margin:0"> ⚡ Gửi nhanh
               </label>
+              <label class="hint" style="display:flex;align-items:center;gap:4px;cursor:pointer" title="ĐỂ ĐO, KHÔNG phải để nhanh hơn. Ép làn API về 6 (trần HTTP/1.1 của Chrome) khi edge trả http/1.1. Đo trên send400.har: Chrome thực tế cấp ~13 ống cho host này và chỉ 4–7 request nằm trên dây cùng lúc, blocked p50 16 805 ms ⇒ kẹp về 6 nhiều khả năng KHÔNG cứu được tốc độ. Bật để so blocked p50 giữa 2 mức làn trên cùng một lô.">
+                <input type="checkbox" id="ssb-api-force6" style="accent-color:#f59e0b;margin:0"> 🚧 Ép 6 ống (để đo)
+              </label>
             </div>
             <div class="row" style="align-items:center">
               <label class="hint" style="display:flex;align-items:center;gap:4px;cursor:pointer" title="Khi Alt/Ctrl nhấp chọn chuỗi: KHÔNG cho app tự cuộn danh sách về đầu mỗi lần đổi điểm cuối. Bỏ tick nếu thấy cần hành vi cũ.">
@@ -15106,6 +15216,7 @@
       const waveEl = root.getElementById('ssb-wave');
       const gapEl = root.getElementById('ssb-gap');
       const quickEl = root.getElementById('ssb-quick');
+      const force6El = root.getElementById('ssb-api-force6');
       const noScrollEl = root.getElementById('ssb-noscroll');
       try {
         const w = localStorage.getItem('ssb_wave_size_w200_v1');
@@ -15114,6 +15225,7 @@
         if (g !== null && g !== '' && gapEl) gapEl.value = g;
         const q = localStorage.getItem('ssb_quick');
         if (q !== null && q !== '' && quickEl) quickEl.checked = q !== '0';
+        if (force6El) force6El.checked = apiForce6On();
         const ns = localStorage.getItem('ssb_keep_list_on_select');
         if (ns !== null && ns !== '' && noScrollEl) noScrollEl.checked = ns !== '0';
         if (noScrollEl) state.keepListOnSelect = noScrollEl.checked;
@@ -15133,6 +15245,15 @@
       });
       if (quickEl) quickEl.addEventListener('change', () => {
         try { localStorage.setItem('ssb_quick', quickEl.checked ? '1' : '0'); } catch (e) { /* ignore */ }
+      });
+      if (force6El) force6El.addEventListener('change', () => {
+        try { localStorage.setItem(API_H11_FORCE6_LS, force6El.checked ? '1' : '0'); } catch (e) { /* ignore */ }
+        /* [W138] Đổi cờ thì áp lại NGAY: `applyApiProtoCap()` là hàm thuần đọc cờ ⇒ gọi lại là đủ,
+         * không cần chờ lượt sau, không đụng task đang bay (`makeLane.setLimit` không cắt task). */
+        try { apiProtoCtl.cappedAt = 0; applyApiProtoCap(); } catch (eA) { /* ignore */ }
+        logLine(force6El.checked
+          ? '🚧 ÉP làn API về 6 ống (HTTP/1.1) — chế độ ĐO. Xem dòng 🚧 trong TỔNG HỢP để so blocked với làn 96.'
+          : '↩ Bỏ ép 6 ống — làn API giữ 96. (Đo được Chrome cấp ~13 ống cho host này.)');
       });
     }
     // làm nóng Socket NGAY khi mở panel — kịp kết nối trước khi user bấm Gửi

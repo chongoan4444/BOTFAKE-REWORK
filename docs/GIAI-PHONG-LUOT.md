@@ -1101,3 +1101,110 @@ nghiệm thu phải **= 0**.
 đúng, nhưng **con số 1 268 tôi suy từ chính câu log, không phải từ một bộ đếm** — và trong file
 log chỉ có **9 dòng gộp** mang câu đó. Từ W137 việc này có bộ đếm thật
 (`extTry1545.skippedClosed`) để lần sau không phải suy.
+
+## 9.19 — W138 "vì sao gửi chậm khi gửi tin trong 24h". Đo trên HAR, không suy đoán.
+
+**Câu hỏi của người dùng:** *"vẫn chưa xử lí được vụ gửi chậm khi gửi tin trong 24h nhỉ"*.
+
+### Dữ kiện 1 — tương quan: đi API càng nhiều thì chốt càng chậm (41 log)
+
+Lô **toàn chat trong 24h** (đi làn API) chậm **17–40×** so với lô đi Socket:
+
+| log | n chat | kênh thành công | tốc độ chốt |
+|---|---|---|---|
+| 03/12 12:19 | 10 434 | Socket 5 039 · **API 1** | **203,8/giây** |
+| 01/12 20:38 | 611 | **API 494** · Socket 35 | **5,19/giây** |
+| 01/12 21:03 | 623 | **API 586** · Socket 36 | **5,61/giây** |
+| 04/12 08:08 | 191 | **API 168** · Socket 21 | **5,46/giây** |
+| 22/11 20:05 | 90 | **API 85** · Socket 4 | 14,46/giây |
+
+Cùng thời gian đó, làn Socket vẫn phát **134–225 lệnh/giây** và làn Ext trống — nghĩa là **không
+phải** máy yếu, không phải bộ điều phối wave, không phải làn bị bóp.
+
+### Dữ kiện 2 — HAR một lượt gửi (`send400.har`: 170 ca / 15,4 s): độ trễ nằm ở **chờ ống HTTP**
+
+| chỉ số của 170 POST `/messages` | đo được |
+|---|---|
+| **`blocked` — chờ ống (xếp hàng trong trình duyệt)** | **p50 16 805 ms · p90 18 188 ms** |
+| `wait` — server Pancake xử lý | **p50 1 114 ms** |
+| `receive` | 1,2 ms |
+| ⇒ chờ ống chiếm | **91,7 %** tổng thời gian request |
+| **số request THẬT SỰ nằm trên dây cùng lúc** | **4–7** (phân bố 5:156 · 6:146 · 7:8) |
+| cùng lúc, `fill_admin_name` (191 request, **cùng host**) | p50 **40 ms**, blocked p50 19 ms |
+
+Hai số cuối là mấu chốt: **mọi request `/messages` (dù chỉ 4–7 cái cùng lúc) đều xếp hàng ~17 s**,
+trong khi 191 request khác **cùng host** chạy trong 40 ms. ⇒ Không phải server Pancake chậm, không
+phải mạng người dùng chậm, mà là **xếp hàng ở tầng request của `/messages`**.
+
+### Dữ kiện 3 — "trần 6 ống của Chrome" KHÔNG đúng với host này
+
+Chrome giới hạn 6 kết nối/host cho HTTP/1.1, **nhưng** `send400.har` đo được **7 request
+`/messages` nằm trên dây cùng lúc** và **13,0 ống thực dùng** (tổng giây-trên-dây ÷ thời gian lô).
+⇒ Chính script đã ghi trong chú thích `HTTP1_MAX_CONNECTIONS = 6`, nhưng số đo nói host này được
+cấp **≈13 ống**. Vì vậy **"kẹp làn 96 → 6" là thuốc SAI**: nó bóp thông lượng mà không giảm
+`blocked` (vì blocked do **số request đang chờ**, không do số ống).
+
+### Dữ kiện 4 — lỗi thứ tư của cùng một bộ đo (và là lý do 41/41 log in "entry 0")
+
+`\u{1F50C} GIAO THỨC: CHƯA ĐO ĐƯỢC (entry 0)` xuất hiện trong **cả 41 log**. Gốc: hàm
+`startApiProtoObserver()` (viết ở W126 chính vì buffer 250 entry) **không có một lời gọi nào**.
+Đường dự phòng `noteApiProtocol()` cũng mù: nó hỏi `getEntriesByType('resource')` ngay sau khi
+`fetch` resolve — lúc đó entry **chưa được ghi**, và 191 `fill_admin_name`/lượt đã đẩy hết entry
+`/messages` ra khỏi buffer 250.
+
+### Đã sửa (W138) — chỉ ĐO và ĐỔI ĐÚNG MỘT HÀNH VI (mặc định vẫn như cũ)
+
+① **Bật thật** `startApiProtoObserver()` ở đầu lượt; thêm đếm resource cùng host.
+② Dòng `🔌` in **lý do cụ thể** (`bộ đo CHƯA bật` / `đã bật, chưa có mẫu /messages nào`).
+③ `applyApiProtoCap()` **KHÔNG tự kẹp về 6 nữa** (mặc định giữ 96) — vì đo được trần ~13 ống.
+④ Thêm ô **`🚧 Ép 6 ống (để đo)`** (mặc định TẮT): bật để so `blocked` p50 giữa làn 96 và làn 6
+   trên cùng một lô. **Đây là phép đo, không phải bản tối ưu.**
+⑤ TỔNG HỢP in thêm **`🚧 XẾP HÀNG (chờ ống HTTP) TB/p50 … · server TB …`** + câu kết luận phân
+   biệt 2 tầng, khi có ≥ 8 mẫu.
+
+**Không đổi đường gửi:** `fetch(` 15=15 · `reply_inbox` 10=10 · `scheduleBuRetry(` 16=16 ·
+`markDelivered(` 24=24 · `acquireOutbound(` 12=12 · `apiSendLane(` 1=1 · số lời gọi
+`apiSendLane.setLimit(` 1=1 · `publish(` 5=5 · `stable` md5 không đổi.
+
+**Nghiệm thu:** `test-w138` **35/35** (đọc lại chính HAR để khoá các con số trên, không "truyền
+miệng") · `test-w137` 54/54 · `test-w136` 29/29 · `test-w133` 25/25 · `test-verify` 453/453.
+
+### CÒN LẠI — phải đo mới dám sửa
+
+Câu hỏi chưa trả lời được bằng dữ liệu hiện có: **vì sao `blocked` của `/messages` là 17 s trong
+khi request khác cùng host là 40 ms**. Hai giả thuyết còn sống, cả hai đều **cần một lần chạy có
+bật `🚧 Ép 6 ống`** để tách:
+
+* **(a)** 96 làn gửi dồn vào `fetch` cùng lúc ⇒ hàng đợi **trong Chrome** cho nhóm request này.
+  Nếu đúng: làn 6 phải làm `blocked` p50 **giảm mạnh** và tốc độ chốt **không giảm**.
+* **(b)** `/messages` bị chặn ở tầng khác (service worker của extension, hoặc connection affinity
+  của HTTP/1.1 với `keep-alive`). Nếu đúng: làn 6 **không đổi** `blocked` ⇒ phải đi tìm chỗ khác,
+  và hướng đúng là giảm **số request** chứ không phải tăng làn.
+
+Không kết luận trước khi có số của lần chạy đó.
+
+### 9.19b — Bẫy đã mắc khi viết bộ nghiệm thu: "trên dây = 78"
+
+Lần đầu viết `test-w138`, tôi đếm chồng nhau bằng **`blocked` của từng request** làm trục thời
+gian và ra **78 request cùng lúc** — trông rất hợp lý để "chứng minh" trần ống cao. **Sai.**
+
+`blocked` là **khoảng thời gian chờ**, không phải **mốc**. 170 request phát ở 170 thời điểm khác
+nhau, nếu dựng chúng trên cùng một trục `0…blocked` thì chúng chồng lên nhau một cách giả tạo
+(cả 170 cái đều "chờ ở giây 17–18"). Đúng phải là:
+
+```
+mốc lên dây  = startedDateTime − base + blocked      ← tuyệt đối trong lô
+mốc rời dây  = mốc lên dây + wait + receive
+```
+
+| cách tính | ra |
+|---|---|
+| chỉ dùng `blocked` làm trục | **78** (SAI) |
+| dùng mốc tuyệt đối + sự kiện ±1 | **7** (khớp số đã báo cáo) |
+
+Script **không** mắc bẫy này: `_onAir` đẩy `en.requestStart` / `en.responseEnd`, cả hai đều là mốc
+tuyệt đối so với `performance.timeOrigin`. `test-w138` giờ khoá cả hai chiều: (a) hàm cho ra 7 khi
+dùng mốc tuyệt đối, (b) hàm cho ra 78 khi bỏ mốc tuyệt đối, để lần sau không ai "sửa" theo hướng 78.
+
+**Bài học lặp lại lần thứ tư trong hồ sơ này:** một con số đẹp không phải bằng chứng. Cùng họ với
+"9 mẫu ⇒ 0 tin/giây", "13/36 request ⇒ 36 %", "chỉ cần cắt làn cho khớp cửa sổ 12 s".
