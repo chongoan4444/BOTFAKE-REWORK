@@ -215,7 +215,7 @@ section('E. KHÔNG ĐỔI ĐƯỜNG GỬI (đối chứng W137 trước khi sử
       cnt(base, 'apiSendLane.setLimit(') + ' → ' + cnt(src, 'apiSendLane.setLimit('));
   }
   /* W138 là MỐC TỐI THIỂU — các bản sau (W139…) vẫn phải giữ nguyên 6 vá của W138. */
-  ok('APP_VERSION đã bump lên W138 trở lên', /W200\.13[89]-[A-Z]+/.test(src));
+  ok('APP_VERSION đã bump lên W138 trở lên', /W200\.(13[89]|1[4-9][0-9])-[A-Z]+/.test(src));
 }
 
 console.log('\n' + (fail ? '❌ W138: ' + pass + ' đạt · ' + fail + ' hỏng' : '✅ W138: ' + pass + ' đạt · 0 hỏng'));

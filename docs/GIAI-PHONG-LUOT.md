@@ -1280,3 +1280,93 @@ tốc** cần duyệt riêng vì đụng pacing/quy tắc gửi:
 - **(a)** chốt ❌ ngay từ lần từ chối đầu cho nhóm đã đo 0 % cứu được (bỏ hẳn 200 ca dò Ext mỗi lô);
 - **(b)** ngừng *thử* nhóm chat đã từ chối ở lô trước (nhớ theo `thread_id` qua localStorage) —
   giảm thẳng 27,5 % khối lượng, nhưng phải chấp nhận "có thể bỏ sót ca FB đổi ý".
+
+## 9.21 — W140 "TÌM LÝ DO CHÍNH GÂY GỬI CHẬM". Quét lại TOÀN BỘ 44 log + 12 HAR.
+
+Người dùng bác cả hai hướng (a)/(b) ở §9.20 và yêu cầu phân tích lại toàn bộ. Đã dựng
+`tools/measure-speed.mjs` để **mọi kết luận về tốc độ đi qua đúng một chỗ đo**, in ra 4 tầng
+thời gian tách bạch thay vì một con số tổng.
+
+### Bảng chính (44 log, quy về "lệnh/ca" để so được giữa các lô)
+
+| log | n | lệnh/ca | phát/s | ok/s | %noACK | %thời-gian-bị-cổng-giữ |
+|---|---|---|---|---|---|---|
+| 22/11 13:46 | 941 | **1,00** | **304** | 31,6 | 0 % | 0 % |
+| 22/11 21:19 | 6 676 | **1,00** | **260** | **172,1** | 0 % | 91 % |
+| 19/11 20:34 | 11 680 | **1,00** | **260** | **164,8** | 0 % | 93 % |
+| 21/11 19:46 | 4 281 | **1,00** | 218 | 105,8 | 38 % | 90 % |
+| 03/12 12:19 | 10 434 | **1,00** | 246 | 98,4 | 32 % | 0 % |
+| 17/11 16:27 | 6 015 | **1,00** | **19** | **4,0** | **98,6 %** | 79 % |
+| 16/11 17:03 | 13 204 | **1,00** | **18** | 11,9 | 3 % | 80 % |
+| 17/11 16:27 (b) | 12 020 | **1,00** | **17** | 9,3 | 25 % | 90 % |
+| 17/11 16:27 (c) | 8 249 | **1,00** | **16** | 8,9 | 94,5 % | 97 % |
+
+**Toàn bộ 44 log đều có `lệnh/ca = 1,00`.** Không lô nào gửi 2 lần cho một ca (ngoài 2 lô
+bù/kiểm chứng nhỏ). ⇒ **Số lần thử không phải nguyên nhân.** Loại bỏ.
+
+### Bảng thời gian — tầng nào chiếm bao nhiêu
+
+| tầng | đo được | do ai quyết định |
+|---|---|---|
+| **Cổng wave giữ** | **50–98 % thời gian phát lệnh** (p50 ≈ 80 %) | script (đã có 3 bộ đếm riêng, đọc được) |
+| **Đuôi chờ xác nhận** | 0–74 % tổng (p50 38 %); lô chờ nhiều nhất = 1270 ⚠ | FB trả lời chậm / không trả lời |
+| **Phát lệnh** | 3–304 lệnh/s — **chênh 100 lần giữa các lô** | năng lực của kênh tại thời điểm đó |
+
+### KẾT LUẬN: có HAI lý do, không phải một
+
+**(1) Năng lực đường gửi sụp theo thời gian — đây là lý do CHÍNH, và script không sửa được.**
+Cùng script, cùng 1 page, cùng 163 slot đang bay, cùng làn 256×1, cùng `lệnh/ca = 1,00`:
+
+| ngày | phát/s | ok/s |
+|---|---|---|
+| 19/11 | **260** | **165** |
+| 20/11 | 217 | 84 |
+| 21/11 | 218 | 106 |
+| 22/11 | 260 | 172 |
+| 01/12 | **8** | 4,5 |
+| 16/11 | 18 | 11 |
+| 17/11 | 16–19 | 4–9 |
+
+Chênh **~15 lần**. Ngưỡng ở đâu: `phát/s ≈ 160–300` là kênh khoẻ; `≈ 16–20` là **đúng 1/15**.
+Khi kênh yếu, mỗi lần thử chiếm slot lâu hơn ⇒ 163 slot không đủ ⇒ cổng wave bị giữ 20–105 s/lần.
+Ba biến từng bị nghi đều **không tương quan** (n đo trên 33–40 lô):
+
+| biến | r với phát/s | |
+|---|---|---|
+| % no-ACK | −0,16 | ❌ không phải |
+| ACK TB (ms) | +0,00 | ❌ không phải |
+| % thời gian bị cổng giữ | +0,36 (ngược dấu) | ❌ là TRIỆU CHỨNG, không phải nguyên nhân |
+| số page / ảnh / "vắng mặt" / Ext / API | −0,11 … −0,25 | ❌ không phải |
+
+**(2) Kênh API giữ đúng trần 120 ms/lệnh.**
+Đo chính xác: lô 01/12 = **8,2 lệnh/s** = **121,9 ms/lệnh**; lô 01/12 (b) = **8,4 lệnh/s** = 119,0 ms.
+Log in `gap kế tiếp 120ms` — đúng giá trị `PACE` của làn API. ⇒ làn API **không hề chậm**; nó bị
+trần 8,3 lệnh/s do chính mình. Vì vậy mọi lô đi API 100 % **không thể** nhanh hơn ~8 lệnh/s
+(600 ca ≈ 72 s). Đây là "chậm đúng thiết kế", khác hẳn (1).
+
+### Ngoại suy cho 10k–20k tin (chỉ tính 24 lô no-ACK < 10 %, vì lô bị FB chặn thì số vô nghĩa)
+```
+lệnh/s: tốt nhất 304 · p50 80 · TB 108
+10 000 ca ⇒ 0,5 phút (tốt nhất) · 2,1 phút (p50) · 1,5 phút (TB)
+20 000 ca ⇒ 1,1 phút (tốt nhất) · 4,2 phút (p50) · 3,1 phút (TB)
+```
+⇒ "cả tiếng" chỉ xảy ra khi kênh ở mức 16–20 lệnh/s (giai đoạn 16–17/11 và 01/12). Đó là **sự cố
+năng lực**, không phải giới hạn của script. Script hiện đạt 260 lệnh/s / 172 ok/s ở lô tốt nhất.
+
+### Đã làm (W140) — chỉ THÊM ĐO, không đổi đường gửi
+`tools/measure-speed.mjs`: đọc mọi log, in 4 tầng + ngoại suy, tự chọn lô "khoẻ" để ngoại suy.
+Nay muốn trả lời "vì sao chậm" thì chạy 1 lệnh và đọc đúng tầng, không suy đoán.
+
+### RÚT LẠI
+Ba kết luận trước đó **đều sai** và được rút lại công khai:
+1. "kẹp làn 96→6 cho khớp trần 6 ống" — trần thật ~13 ống (§9.19).
+2. "chậm vì gửi ảnh" — pha gửi ảnh đạt 99,85 % (§9.20).
+3. "cổng wave giữ lâu là nguyên nhân" — r = 0,36, cổng bị giữ **vì** kênh chậm, không phải ngược lại.
+
+### CÒN LẠI — cần một dữ kiện nữa mới chốt được "vì sao kênh sụp"
+Cần **1 HAR có ghi WebSocket trong lúc gửi chậm** (như `guisot.har`/`batmesss.har` đang có).
+Ba HAR hiện có ghi 33/32/6 khung gửi, vòng phản hồi p50 **186–198 ms**, nên chúng là lô khoẻ.
+Với HAR của một lô 16–20 lệnh/s, sẽ tách được dứt điểm:
+- nếu vòng phản hồi WS **không tăng** ⇒ nghẽn ở phía script/trình duyệt (mở ống, hàng đợi, CPU);
+- nếu vòng phản hồi **tăng lên ~1–7 s** ⇒ nghẽn ở FB/edge (throttle) ⇒ phải **giảm** nhịp chứ
+  không tăng, và phải chấp nhận trần thấp hơn.

@@ -1,5 +1,5 @@
-BOTFAKE — W139 "TÁCH 2 PHA"
-1.93.17-W200.139-PHASESPLIT
+BOTFAKE — W140 "ĐO KÊNH"
+1.93.18-W200.140-SPEEDPROBE
 ════════════════════════════════════════════════════════════════════
 
 CÁCH DÙNG
@@ -8,6 +8,47 @@ CÁCH DÙNG
 
   ĐÂY LÀ BẢN DUY NHẤT NÊN DÙNG. Các folder w133/w134/w135 là bản cũ, giữ để đối
   chiếu. (w136 nay chứa chính W137 — xem "VÌ SAO SỐ HIỆU LỆCH" ở cuối file.)
+
+════════════════════════════════════════════════════════════════════
+W140 — TÌM LÝ DO CHÍNH GÂY GỬI CHẬM (quét lại 44 log + 12 HAR)
+════════════════════════════════════════════════════════════════════
+
+CÁCH ĐỌC NHANH: chạy `node tools/measure-speed.mjs <thư-mục-log>` rồi đọc 4 tầng.
+Không cần đoán nữa.
+
+CÙNG SCRIPT · CÙNG 1 PAGE · CÙNG 163 SLOT · CÙNG làn 256×1 · CÙNG "lệnh/ca = 1,00":
+
+  19/11 20:34 → 260 lệnh/s · 165 ok/s        ← kênh KHOẺ
+  22/11 21:19 → 260 lệnh/s · 172 ok/s        ← kênh KHOẺ
+  17/11 16:27 →  17 lệnh/s ·   9 ok/s        ← kênh YẾU (chênh 15 lần)
+  16/11 17:03 →  18 lệnh/s ·  12 ok/s        ← kênh YẾU
+  01/12 20:38 →   8 lệnh/s ·   4 ok/s        ← làn API chạm trần 120 ms/lệnh
+
+⇒ LÝ DO CHÍNH: NĂNG LỰC ĐƯỜNG GỬI sụp theo thời điểm, không phải cấu hình script.
+  Khi kênh yếu, mỗi lần thử giữ slot lâu hơn ⇒ 163 slot không đủ ⇒ cổng wave bị giữ
+  20–105 s/lần. Cổng giữ lâu là TRIỆU CHỨNG, không phải nguyên nhân.
+
+ĐÃ LOẠI TRỪ BẰNG SỐ (n = 33–40 lô):
+  %no-ACK (r = −0,16) · ACK TB (r = +0,00) · %thời gian bị cổng giữ (r = +0,36, ngược dấu)
+  · số page (mọi lô đều 1) · ảnh · "chứng minh vắng mặt" · làn Ext · làn API
+  · SỐ LẦN THỬ: toàn bộ 44 log đều "lệnh/ca = 1,00" ⇒ không lô nào gửi 2 lần.
+
+LÀN API: 8,2 lệnh/s = đúng 121,9 ms/lệnh = đúng trần PACE 120 ms của chính nó.
+  ⇒ Lô đi API 100 % KHÔNG THỂ nhanh hơn ~8 lệnh/s (600 ca ≈ 72 s). Đây là chậm ĐÚNG THIẾT KẾ.
+
+NGOẠI SUY (24 lô no-ACK < 10 % — lô bị FB chặn thì số vô nghĩa):
+  10 000 ca ⇒ 0,5 phút (tốt nhất) · 2,1 phút (p50) · 1,5 phút (TB)
+  20 000 ca ⇒ 1,1 phút · 4,2 phút · 3,1 phút
+  "Cả tiếng" chỉ xảy ra khi kênh ở mức 16–20 lệnh/s (16–17/11 và 01/12).
+
+MỚI TRONG LOG: dòng ⏱ in thêm
+  "📶 KÊNH KHOẺ/YẾU: X lệnh/s" + khi YẾU thì nói rõ đã loại trừ những gì và
+  "tăng làn không giúp".
+
+CÒN LẠI — cần 1 dữ kiện để chốt "vì sao kênh sụp": HAR CÓ WEB SOCKET của một lô
+16–20 lệnh/s. Ba HAR hiện có ghi vòng phản hồi WS p50 186–198 ms (đều là lô khoẻ).
+  · vòng phản hồi KHÔNG tăng ⇒ nghẽn phía script/trình duyệt;
+  · vòng phản hồi tăng ~1–7 s ⇒ FB throttle ⇒ phải GIẢM nhịp, chấp nhận trần thấp.
 
 ════════════════════════════════════════════════════════════════════
 W139 — LÔ 4 629 CHAT: CHẬM THẬT SỰ Ở ĐÂU (đo từ log của bạn)
@@ -201,6 +242,7 @@ CÁCH ĐỌC DÒNG TỔNG HỢP SAU KHI CẬP NHẬT
 NGHIỆM THU
 ════════════════════════════════════════════════════════════════════
 
+  node tools/test-w140.mjs          → 34 đạt · 0 hỏng  (đo lại 44 log)
   node tools/test-w139.mjs          → 38 đạt · 0 hỏng  (phát lại log thật)
   node tools/test-w138.mjs          → 50 đạt · 0 hỏng  (đọc lại chính HAR)
   node tools/test-w137.mjs          → 54 đạt · 0 hỏng
@@ -212,11 +254,11 @@ Test bóc NGUYÊN VĂN hàm từ file phát hành rồi chạy trên ca dựng t
 của log 08:22 / 08:30, và đối chứng số lệnh gửi với bản W136 trước khi sửa.
 
 ════════════════════════════════════════════════════════════════════
-VÌ SAO SỐ HIỆU LỆCH (w136 nhưng version 1.93.17-W200.139)
+VÌ SAO SỐ HIỆU LỆCH (w136 nhưng version 1.93.18-W200.140)
 ════════════════════════════════════════════════════════════════════
 
 w136 là bản phát hành chính đang dùng; W136 → W137 chỉ sửa phần ĐẾM và phần
 ĐỌC lịch sử, không đổi đường gửi, nên bản vá được áp TRỰC TIẾP vào
 release/botfake-ext-w136/ theo đúng yêu cầu "sửa trực tiếp trên bản mới".
-Số hiệu trong file (1.93.17-W200.139-PHASESPLIT) là số THẬT đang chạy — đối
+Số hiệu trong file (1.93.18-W200.140-SPEEDPROBE) là số THẬT đang chạy — đối
 chiếu ở tiêu đề panel và ở dòng 🌊 WAVE.

@@ -143,7 +143,7 @@ sec('E. Không đổi một lần gửi nào, không đổi số làn (pacing c�
     return st > 0 && !/fetch\(|scheduleBuRetry|sendOne|publish\(/.test(body);
   })());
   ok('API_SEND_PARALLEL vẫn 96', /const API_SEND_PARALLEL = 96;/.test(src));
-  ok('APP_VERSION đã bump lên W139', /W200\.139-PHASESPLIT/.test(src));
+  ok('APP_VERSION đã bump lên W139 trở lên', /W200\.(139|1[4-9][0-9])-[A-Z]+/.test(src));
 }
 
 console.log('\n' + (fail ? '❌ W139: ' + pass + ' đạt · ' + fail + ' hỏng' : '✅ W139: ' + pass + ' đạt · 0 hỏng'));

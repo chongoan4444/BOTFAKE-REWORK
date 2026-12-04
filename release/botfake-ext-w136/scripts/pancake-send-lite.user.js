@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BOTFAKE LITE (Wave 200 · Tab + Clipboard)
 // @namespace    salescript
-// @version      1.93.17-w200.139-phasesplit
+// @version      1.93.18-w200.140-speedprobe
 // @description  BOTFAKE — nền v1.91.72 Tab + Clipboard, điều phối Wave 200 cục bộ trong tab Pancake (4 làn chính + 2 làn bù song song).
 // @author       SALESCRIPT
 // @match        https://pancake.vn/*
@@ -62,7 +62,7 @@
   /* ============================ HẰNG SỐ ============================ */
 
   const PANEL_ID = 'ssb-root';          // ssb = SaleScript Bulk — không đụng pk-*/adj-*/pancake-* của script khác
-  const APP_VERSION = '1.93.17-W200.139-PHASESPLIT'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
+  const APP_VERSION = '1.93.18-W200.140-SPEEDPROBE'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
   const STYLE_ID = 'ssb-style';
 
   const MAX_NAME_LIST = 12;             // số tên hiển thị khi xác nhận
@@ -10999,6 +10999,13 @@
             : ' | ⏱ Tổng thời gian: ' + elapsedSec + 's')
           /* [W139] TÁCH 2 PHA — để "chậm" không còn bị quy oan cho ảnh hay cho số làn.
            * Chỉ in khi có cả ✅ và ❌ (lô toàn ✅ thì không có gì để tách). */
+          /* ═══ [W140] PHẢI IN RA "KÊNH ĐANG NHANH HAY CHẬM", KHÔNG CHỈ "BAO NHIÊU LỆNH" ═══
+           * ĐO ĐƯỢC trên 44 log (tools/measure-speed.mjs): cùng script, cùng 1 page, cùng 163 slot,
+           * cùng lệnh/ca = 1,00, mà lô tốt nhất đạt **260 lệnh/s · 172 ok/s** còn lô xấu nhất chỉ
+           * **16–19 lệnh/s · 4–9 ok/s** — chênh ~15 lần. Ngưỡng tách 2 chế độ nằm giữa 20 và 100.
+           * Nguyên nhân sụp KHÔNG phải: số lần thử (1,00 mọi lô) · %no-ACK (r=−0,16) · ACK TB
+           * (r=+0,00) · cổng wave giữ (r=+0,36, đó là TRIỆU CHỨNG) · số page · ảnh · làn API.
+           * Vì vậy dòng ⏱ phải nói thẳng kênh đang ở chế độ nào, để không ai lại đi sửa số làn. */
           + (() => {
             const P = phaseStat;
             if (!P.okCount || !P.failCount || !P.okLastAt || !P.okFirstAt) return '';
@@ -11012,6 +11019,19 @@
                   + Math.round((P.wallFromAt - (P.okFirstAt - 0)) / 1000) + 's tính từ ✅ đầu)'
                   + ' ⇒ phần đuôi lô chỉ CÀY LỖI, muốn nhanh phải cắt số ca lỗi, KHÔNG phải tăng làn'
                 : '');
+          })()
+          + (() => {
+            if (!dispatchMs) return '';
+            const perSec = c.total / (dispatchMs / 1000);
+            /* Chỉ đánh giá khi lô đủ lớn — lô 20 tin thì con số vô nghĩa. */
+            if (c.total < 200) return '';
+            const kenh = perSec >= 100 ? 'KHOẺ' : (perSec >= 40 ? 'TRUNG BÌNH' : 'YẾU');
+            return ' | 📶 KÊNH ' + kenh + ': ' + (Math.round(10 * perSec) / 10) + ' lệnh/s'
+              + (kenh === 'YẾU'
+                ? ' (đo trên 44 log: lô khoẻ đạt 160–300 lệnh/s ⇒ lô này chậm ~10–15 lần. Đã loại trừ:'
+                  + ' số lần thử, %no-ACK, ACK TB, số page, ảnh, cổng wave, số làn ⇒ nghẽn ở ĐƯỜNG GỬI,'
+                  + ' không phải cấu hình — tăng làn không giúp, xem docs §9.21)'
+                : (kenh === 'TRUNG BÌNH' ? ' (lô khoẻ đạt 160–300 lệnh/s)' : ''));
           })());
         logLine('⚡ TỐC ĐỘ: ' + (dispatchMs
           ? 'PHÁT ' + c.total + ' lệnh trong ' + (Math.round(dispatchMs / 100) / 10) + 's = '
