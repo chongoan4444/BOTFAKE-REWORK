@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BOTFAKE LITE (Wave 200 · Tab + Clipboard)
 // @namespace    salescript
-// @version      1.93.18-w200.140-speedprobe
+// @version      1.93.19-w200.141-rejsrc
 // @description  BOTFAKE — nền v1.91.72 Tab + Clipboard, điều phối Wave 200 cục bộ trong tab Pancake (4 làn chính + 2 làn bù song song).
 // @author       SALESCRIPT
 // @match        https://pancake.vn/*
@@ -62,7 +62,7 @@
   /* ============================ HẰNG SỐ ============================ */
 
   const PANEL_ID = 'ssb-root';          // ssb = SaleScript Bulk — không đụng pk-*/adj-*/pancake-* của script khác
-  const APP_VERSION = '1.93.18-W200.140-SPEEDPROBE'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
+  const APP_VERSION = '1.93.19-W200.141-REJSRC'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
   const STYLE_ID = 'ssb-style';
 
   const MAX_NAME_LIST = 12;             // số tên hiển thị khi xác nhận
@@ -2642,6 +2642,19 @@
         if (j.can_inbox === false) sendDiag.canInboxFalse = (sendDiag.canInboxFalse || 0) + 1;
       }
     } catch (e0) { /* ignore */ }
+    /* ═══ [W141] CỜ `can_inbox` PHẢI THEO TỪNG CA, KHÔNG CHỈ TỔNG ═══
+     * Khiếu nại "gửi không được trong khi khách không chặn" chỉ truy được nếu mỗi ca ❌ nói kèm
+     * Pancake đã đánh giá gì về CHÍNH ca đó. Trước bản này chỉ có 2 bộ đếm TỔNG, và chúng chưa
+     * bao giờ được in ra ⇒ không truy được ca nào.
+     *
+     * ĐÍNH CHÍNH SỐ LIỆU: chú thích ngay trên ghi "HAR: có mặt trong 91/91 lần đọc tin
+     * (4 false / 87 true)". Kiểm lại TOÀN BỘ 12 HAR trong repo: `can_inbox` xuất hiện **0 lần**
+     * ⇒ con số 91/91 KHÔNG kiểm chứng được. Vì vậy không dựa vào nó để quyết định gì; chỉ ghi
+     * lại giá trị THẬT SỰ ĐỌC ĐƯỢC và in cặp true/false để lần chạy sau tự trả lời. */
+    if (typeof j.can_inbox === 'boolean') {
+      const cid0 = j.id || j.conv_id || j.conversation_id || (j.conversation && j.conversation.id) || '';
+      if (cid0) { try { canInboxByConv.set(String(cid0), !!j.can_inbox); } catch (eC0) { /* ignore */ } }
+    }
     if (j.global_id) return String(j.global_id);
     if (j.page_customer && j.page_customer.global_id) return String(j.page_customer.global_id);
     return '';
@@ -10421,6 +10434,29 @@
       }
     }
   }
+  /* ═══ [W141] "GỬI KHÔNG ĐƯỢC TRONG KHI KHÁCH KHÔNG CHẶN" — PHẢI ĐẾM ĐƯỢC NGUỒN CỦA NHÃN ═══
+   * ĐO ĐƯỢC trên 44 log (tools/probe-false-reject.mjs):
+   *   · 16 094 dòng nhãn "khách không có mặt" đến từ EXTENSION (mã 1545041 của FB);
+   *   · 1 328 dòng đến từ SOCKET (nhãn do CHÍNH SCRIPT tự đặt);
+   *   ·   987 dòng đến từ API (#551).
+   * ⇒ 8,2 % nhãn là do script tự suy, KHÔNG phải FB nói. Nhưng TỔNG HỢP chỉ in MỘT con số
+   *   `⚠ Không rõ / ❌ Lỗi` gộp ⇒ người dùng KHÔNG có cách nào biết ca nào do FB kết luận,
+   *   ca nào do script kết luận — nên khi thấy "khách không chặn" thì không truy được.
+   * Nay đếm riêng theo NGUỒN + theo CỜ `can_inbox`. Chỉ ĐẾM, không đổi nhánh nào. */
+  const rejSource = { socket: 0, ext: 0, api551: 0, api10: 0, canInboxFalse: 0, canInboxSeen: 0 };
+  /* convId → true/false: giá trị `can_inbox` ĐỌC ĐƯỢC từ dữ liệu tải chat. Không có ⇒ undefined
+   * ⇒ dòng ❌ in `can_inbox=?` chứ KHÔNG đoán. */
+  const canInboxByConv = new Map();
+  function canInboxOf(cid) { try { return cid ? canInboxByConv.get(String(cid)) : undefined; } catch (eCI) { return undefined; } }
+  function noteRejSource(why, canInbox) {
+    const m = String(why || '');
+    if (/^Socket/.test(m) && /không có mặt|không nhận/i.test(m)) rejSource.socket++;
+    else if (/1545041|Người này hiện không có mặt|không có mặt/i.test(m)) rejSource.ext++;
+    if (/\(#551\)/.test(m)) rejSource.api551++;
+    if (/\(#10\)/.test(m)) rejSource.api10++;
+    if (canInbox === false) rejSource.canInboxFalse++;
+    if (canInbox === true) rejSource.canInboxSeen++;
+  }
   const fbDeadList = [];                       // chat FB đã báo dứt khoát không nhận
   const fbDeadIds = new Set();
   function noteFbDead(cid, why) {
@@ -11265,6 +11301,19 @@
           + ' · bỏ nới lane ' + sockRampSkipped + ' lần (đuôi p95 > ' + SOCK_RAMP_P95_MAX_MS + 'ms: '
           + sockRampSkippedTail + ' · có no-ACK trong ' + SOCK_RAMP_QUIET_N + ' ca gần nhất: ' + sockRampSkippedNoAck + ')'
           + ' · can_inbox=false ' + ((sendDiag && sendDiag.canInboxFalse) || 0) + '/' + ((sendDiag && sendDiag.canInboxSeen) || 0)
+          /* [W141] IN NGUỒN CỦA TỪNG NHÃN "KHÔNG NHẬN" — để truy được ca nào do FB kết luận,
+           * ca nào do chính script suy. Không có mục này thì "khách không chặn" không truy được. */
+          + (() => {
+            const R = rejSource;
+            const totRej = R.socket + R.ext + R.api551 + R.api10;
+            if (!totRej) return '';
+            return ' | ⛔ NGUỒN TỪ CHỐI: Socket(tự suy) ' + R.socket + ' · Ext(1545041 thật) ' + R.ext
+              + ' · API(#551) ' + R.api551 + (R.api10 ? ' · API(#10) ' + R.api10 : '')
+              + (R.canInboxSeen ? ' · can_inbox của CHÍNH các ca đó: false ' + R.canInboxFalse + '/' + R.canInboxSeen : '')
+              + (R.socket > 0
+                ? ' ⇒ ' + R.socket + ' ca do SCRIPT kết luận, không do FB: mở mục ⛔ và đối chiếu tay'
+                : '');
+          })()
            + ' · gate bỏ Ext no-gid ' + gidStats.gateSkip
            + (gidStats.gateSkipWouldGuess ? ' (đã BỎ chặn oan ' + gidStats.gateSkipWouldGuess + ' ca chỉ vì đoán)' : '')
            + ' · chờ dò ngắn (server nói không có gid) ' + (gidStats.shortNoGidWait || 0) + ' ca'
@@ -15622,8 +15671,15 @@
     out.push('Gửi tay cho nhóm này KHÔNG cứu được tin nào — chỉ tốn công bấm. Danh sách để đối soát.');
     if (!fbDeadList.length) out.push('(không có)');
     else {
+      /* [W141] Mỗi dòng in kèm `can_inbox` ĐỌC ĐƯỢC cho CHÍNH ca đó (true/false/?).
+       * `?` = chưa từng đọc được dữ liệu chat của ca này ⇒ KHÔNG kết luận gì, phải mở tay kiểm.
+       * Đây là chỗ để trả lời đúng câu "khách không chặn sao vẫn ❌": ca nào `can_inbox=true`
+       * mà vẫn ❌ là ca BẤT THƯỜNG, đáng điều tra trước. */
       fbDeadList.slice(0, 3000).forEach((m) => {
-        out.push('   ' + m.id + ' · ' + (m.name || nameById[m.id] || '?') + ' · ' + (m.why || '') + ' · ' + fmtClock(m.t));
+        const ci = canInboxOf(m.id);
+        out.push('   ' + m.id + ' · ' + (m.name || nameById[m.id] || '?') + ' · ' + (m.why || '')
+          + ' · can_inbox=' + (ci === true ? 'TRUE (Pancake nói khách VẪN nhận được ⇒ ❌ này BẤT THƯỜNG)'
+            : ci === false ? 'false' : '?') + ' · ' + fmtClock(m.t));
       });
       if (fbDeadList.length > 3000) out.push('   … còn ' + (fbDeadList.length - 3000) + ' chat');
     }
@@ -15801,6 +15857,9 @@
      * KHÔNG đổi một lần gửi nào, KHÔNG đổi cách tính ✅/❌. */
     if (tag === '❌' && cid && /FB từ chối|hiện không có mặt|KHÔNG NHẬN/i.test(String(display))) {
       try { noteFbDead(cid, display); } catch (eFd) { /* ignore */ }
+      /* [W141] Đếm theo NGUỒN + kèm cờ `can_inbox` CỦA CHÍNH CA ĐÓ (nếu đã đọc được).
+       * `canInboxOf` chỉ trả giá trị ĐÃ THẤY trong dữ liệu tải chat — không suy, không đoán. */
+      try { noteRejSource(display, (typeof canInboxOf === 'function') ? canInboxOf(cid) : undefined); } catch (eRs) { /* ignore */ }
     }
     if (!noAudit) auditPush(tag, cid, name, display);   // sổ kiểm chứng: KHÔNG gộp, ghi trước khi gộp màn hình
     const k = groupKeyOf(tag, display);

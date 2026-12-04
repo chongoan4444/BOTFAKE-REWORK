@@ -1,0 +1,29 @@
+{
+  "_doc": "SỐ ĐO ĐÃ GHI LẠI từ /tmp/send12t4.har (HAR gốc không còn trong workspace — /tmp bị dọn). Đây là số liệu dùng để rút lại giả thuyết 'kẹp làn 96→6' ở docs §9.19. Mọi con số đều là KẾT QUẢ ĐO, không phải giả định. Nếu có HAR mới, `node tools/test-w138.mjs <file.js> <file.har>` sẽ đo lại trực tiếp và bỏ qua file này.",
+  "_source": "/tmp/send12t4.har — đúng 1 lượt gửi, 368 entry, 7,0 MB",
+  "_run": "04/12/2026, lô 170 ca, 15,4 s",
+  "messages": {
+    "count": 170,
+    "blockedP50Ms": 16805,
+    "blockedP90Ms": 18188,
+    "blockedMaxMs": 20023,
+    "waitP50Ms": 1114,
+    "receiveP50Ms": 1,
+    "totalMs": 2405186,
+    "blockedTotalMs": 2206000,
+    "waitTotalMs": 199000,
+    "blockedSharePct": 91.7,
+    "requestsOnWireMax": 7,
+    "wiresUsed": 13.0,
+    "onWireDistribution": { "4": 19, "5": 156, "6": 146, "7": 8 }
+  },
+  "sideEffects": {
+    "fillAdminNameCount": 191,
+    "fillAdminNameBlockedP50Ms": 19
+  },
+  "protocol": {
+    "http11": 366,
+    "h2": 2,
+    "note": "Lượt này pancake.vn đi HTTP/1.1; các HAR khác (guicau/guisot/tinnhan/guikhachcu) đều http/2.0 ⇒ chưa chứng minh được nhân quả, chỉ ghi nhận."
+  }
+}

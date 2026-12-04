@@ -21,6 +21,20 @@ import { execFileSync } from 'node:child_process';
 
 const FILE = process.argv[2] || 'release/botfake-ext-w136/scripts/pancake-send-lite.user.js';
 const LOGDIR = process.argv[3] || '/tmp/arena-coding-uploads';
+
+/* ── BẢN ĐỐI CHỨNG: ưu tiên /tmp, thiếu thì LẤY TỪ GIT (đừng báo đỏ oan) ──────────────
+ * `/tmp` bị dọn giữa các phiên ⇒ đã có lúc 4 bộ test báo "hỏng" CHỈ vì thiếu file phụ
+ * (không phải mã sai) và làm mất một lượt chẩn đoán. Nay nếu /tmp không còn thì lấy đúng
+ * commit đã sinh ra bản đó bằng `git show`. */
+import { execFileSync as _ex } from 'node:child_process';
+function baseFrom(commit, rel, tmpPath) {
+  if (fs.existsSync(tmpPath)) return tmpPath;
+  try {
+    const out = _ex('git', ['show', commit + ':' + rel], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+    if (out && out.length > 1000) { fs.writeFileSync(tmpPath, out); return tmpPath; }
+  } catch (e) { /* ignore */ }
+  return tmpPath;
+}
 const src = fs.readFileSync(FILE, 'utf8');
 
 let pass = 0, fail = 0;
@@ -74,7 +88,7 @@ sec('B. Dòng ⏱ in 📶 KÊNH — "chậm" phải đọc được là chậm d
 /* ═════════ C. KHÔNG ĐỔI ĐƯỜNG GỬI ═════════ */
 sec('C. Không đổi một lần gửi nào, không đổi số làn');
 {
-  const BASE = '/tmp/w139-good.js';
+  const BASE = baseFrom('94084ee', 'release/botfake-ext-w136/scripts/pancake-send-lite.user.js', '/tmp/w139-good.js');
   if (fs.existsSync(BASE)) {
     const base = fs.readFileSync(BASE, 'utf8');
     const cnt = (t, p) => { let n = 0, i = 0; while ((i = t.indexOf(p, i)) >= 0) { n++; i += p.length; } return n; };

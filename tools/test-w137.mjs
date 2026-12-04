@@ -21,7 +21,21 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 const FILE = process.argv[2] || 'release/botfake-ext-w136/scripts/pancake-send-lite.user.js';
-const BASE = process.argv[3] || '/tmp/w136-before.js';
+const BASE = baseFrom('0bfbc24', 'release/botfake-ext-w136/scripts/pancake-send-lite.user.js', process.argv[3] || '/tmp/w136-before.js');
+
+/* ── BẢN ĐỐI CHỨNG: ưu tiên /tmp, thiếu thì LẤY TỪ GIT (đừng báo đỏ oan) ──────────────
+ * `/tmp` bị dọn giữa các phiên ⇒ đã có lúc 4 bộ test báo "hỏng" CHỈ vì thiếu file phụ
+ * (không phải mã sai) và làm mất một lượt chẩn đoán. Nay nếu /tmp không còn thì lấy đúng
+ * commit đã sinh ra bản đó bằng `git show`. */
+import { execFileSync as _ex } from 'node:child_process';
+function baseFrom(commit, rel, tmpPath) {
+  if (fs.existsSync(tmpPath)) return tmpPath;
+  try {
+    const out = _ex('git', ['show', commit + ':' + rel], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+    if (out && out.length > 1000) { fs.writeFileSync(tmpPath, out); return tmpPath; }
+  } catch (e) { /* ignore */ }
+  return tmpPath;
+}
 const src = fs.readFileSync(FILE, 'utf8');
 
 let pass = 0, fail = 0;

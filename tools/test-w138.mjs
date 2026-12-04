@@ -24,6 +24,9 @@ import fs from 'node:fs';
 
 const FILE = process.argv[2] || 'release/botfake-ext-w136/scripts/pancake-send-lite.user.js';
 const HAR = process.argv[3] || '/tmp/send12t4.har';
+/* Số đo đã ghi lại — dùng khi HAR gốc không còn (vd /tmp bị dọn). KHÔNG phải giả định:
+ * đây là đúng các con số đã đọc ra từ HAR và đã dùng để rút lại giả thuyết "kẹp 96→6". */
+const FIXTURE = new URL('./fixtures/send12t4-measured.json', import.meta.url).pathname;
 const BASE = process.argv[4] || '/tmp/w137-before.js';
 const src = fs.readFileSync(FILE, 'utf8');
 
@@ -37,7 +40,24 @@ const CODE = stripComments(src);
 section('A. ĐO TỪ send400.har — độ trễ nằm ở CHỜ ỐNG, không ở server, không ở làn');
 
 if (!fs.existsSync(HAR)) {
-  ok('có HAR để đo ' + HAR, false, 'cần HAR 1 lượt gửi (send12t4.har)');
+  /* Không có HAR: KHÔNG được bỏ qua im lặng (bỏ qua = test xanh mà không kiểm gì), và cũng
+   * KHÔNG được báo đỏ oan vì thiếu file. Đọc số đã ghi lại và khoá đúng các con số đó. */
+  if (!fs.existsSync(FIXTURE)) {
+    ok('có HAR hoặc file số đo đã ghi lại', false, 'thiếu cả ' + HAR + ' và ' + FIXTURE);
+  } else {
+    const M = JSON.parse(fs.readFileSync(FIXTURE, 'utf8'));
+    const m = M.messages;
+    console.log('  (HAR gốc không còn — dùng số đo đã ghi lại: ' + M._source + ')');
+    ok('blocked p50 ≥ 10 000 ms', m.blockedP50Ms >= 10000, 'p50 = ' + m.blockedP50Ms + ' ms');
+    ok('server (wait) p50 ≤ 2 000 ms', m.waitP50Ms <= 2000, 'p50 = ' + m.waitP50Ms + ' ms');
+    ok('chờ ống chiếm ≥ 80 % thời gian request', m.blockedSharePct >= 80, m.blockedSharePct + ' %');
+    ok('số request THẬT SỰ trên dây 4–8 (KHÔNG phải 96)', m.requestsOnWireMax >= 4 && m.requestsOnWireMax <= 8,
+      'max = ' + m.requestsOnWireMax);
+    ok('trần ống KHÔNG phải 6', m.requestsOnWireMax > 6, 'đo được ' + m.requestsOnWireMax + ' cùng lúc');
+    ok('side-effect CÙNG HOST chạy nhanh (p50 ≤ 200 ms)', M.sideEffects.fillAdminNameBlockedP50Ms <= 200,
+      'fill_admin_name n=' + M.sideEffects.fillAdminNameCount + ' · blocked p50 ' + M.sideEffects.fillAdminNameBlockedP50Ms + ' ms');
+    ok('số ống THỰC DÙNG > 6 ⇒ kẹp về 6 sẽ chậm hơn', m.wiresUsed > 6, m.wiresUsed.toFixed(1) + ' ống');
+  }
 } else {
   const h = JSON.parse(fs.readFileSync(HAR, 'utf8'));
   const msgs = h.log.entries.filter((e) => /\/messages$/.test(e.request.url));

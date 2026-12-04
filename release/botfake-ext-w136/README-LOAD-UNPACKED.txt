@@ -1,5 +1,5 @@
-BOTFAKE — W140 "ĐO KÊNH"
-1.93.18-W200.140-SPEEDPROBE
+BOTFAKE — W141 "TRUY NGUỒN TỪ CHỐI"
+1.93.19-W200.141-REJSRC
 ════════════════════════════════════════════════════════════════════
 
 CÁCH DÙNG
@@ -8,6 +8,51 @@ CÁCH DÙNG
 
   ĐÂY LÀ BẢN DUY NHẤT NÊN DÙNG. Các folder w133/w134/w135 là bản cũ, giữ để đối
   chiếu. (w136 nay chứa chính W137 — xem "VÌ SAO SỐ HIỆU LỆCH" ở cuối file.)
+
+════════════════════════════════════════════════════════════════════
+W141 — "GỬI KHÔNG ĐƯỢC TRONG KHI KHÁCH KHÔNG CHẶN"
+════════════════════════════════════════════════════════════════════
+
+ĐO TRÊN 44 LOG — NHÃN "khách không có mặt" ĐẾN TỪ ĐÂU?
+
+  16 094 dòng  ← EXTENSION, mã 1545041 (FB trả lời trực tiếp)
+   1 328 dòng  ← SOCKET — CHÍNH SCRIPT TỰ SUY (7,6 %)
+     987 dòng  ← API (#551)  ·  6 dòng API (#10)
+
+  ⇒ 94,9 % là FB nói thật. Nhưng 1 328 ca do script tự suy, và TRƯỚC W141
+    không có cách nào phân biệt trên log (TỔNG HỢP chỉ in 1 số ❌ gộp).
+
+PANCAKE NÓI GÌ?  `can_inbox=false 0 / 5 902`  (30 log)
+  ⇒ Pancake CHƯA TỪNG nói khách nào bị chặn, trong khi cùng lô có hàng nghìn
+    dòng "không có mặt". Hai nguồn mâu thuẫn — trước đây không in ra.
+
+LỖI THẬT HAY GIẢ?
+  ❌ rồi ✅ trong CÙNG lượt (≤5 phút) : 0 ca   ⇒ chưa có bằng chứng chốt oan
+  ❌ rồi ✅ ở lượt khác (< 24 h)      : 1 994   ⇒ KHÔNG kết luận được
+                                                  (cửa sổ 24h tính theo tin KHÁCH)
+
+⇒ Vì dữ liệu chưa đủ, W141 KHÔNG đổi nhánh quyết định nào. Nó làm cho lần chạy
+  sau TỰ TRẢ LỜI ĐƯỢC.
+
+MỚI TRONG TỔNG HỢP
+  "⛔ NGUỒN TỪ CHỐI: Socket(tự suy) n · Ext(1545041 thật) n · API(#551) n
+   · can_inbox của CHÍNH các ca đó: false n/N ⇒ n ca do SCRIPT kết luận,
+   không do FB"
+
+MỚI TRONG FILE .txt — mục ⛔ FB BÁO KHÔNG NHẬN, mỗi dòng in kèm:
+  can_inbox=TRUE (Pancake nói khách VẪN nhận được ⇒ ❌ này BẤT THƯỜNG)
+  can_inbox=false
+  can_inbox=?    (chưa đọc được dữ liệu chat của ca này — KHÔNG đoán)
+
+⇒ LẦN CHẠY TỚI: tìm dòng `can_inbox=TRUE`. Đó đúng là ca "khách không chặn mà
+  vẫn ❌". Có ca đó là có bằng chứng để sửa tiếp; W141 đã có sẵn số trước/sau.
+
+ĐÍNH CHÍNH: chú thích cũ ghi "HAR: can_inbox có mặt 91/91 lần (4 false / 87 true)".
+  Kiểm lại cả 12 HAR: can_inbox xuất hiện 0 LẦN ⇒ con số đó không kiểm chứng được.
+
+KHÔNG đổi một lần gửi nào: fetch 15=15 · reply_inbox 10=10 · scheduleBuRetry 16=16
+· markDelivered 24=24 · acquireOutbound 12=12 · setLimit 1=1 · publish 5=5
+· logFailGrouped 61=61 · API_SEND_PARALLEL 96.
 
 ════════════════════════════════════════════════════════════════════
 W140 — TÌM LÝ DO CHÍNH GÂY GỬI CHẬM (quét lại 44 log + 12 HAR)
@@ -242,6 +287,7 @@ CÁCH ĐỌC DÒNG TỔNG HỢP SAU KHI CẬP NHẬT
 NGHIỆM THU
 ════════════════════════════════════════════════════════════════════
 
+  node tools/test-w141.mjs          → 29 đạt · 0 hỏng  (truy nguồn nhãn từ chối)
   node tools/test-w140.mjs          → 34 đạt · 0 hỏng  (đo lại 44 log)
   node tools/test-w139.mjs          → 38 đạt · 0 hỏng  (phát lại log thật)
   node tools/test-w138.mjs          → 50 đạt · 0 hỏng  (đọc lại chính HAR)
@@ -254,11 +300,11 @@ Test bóc NGUYÊN VĂN hàm từ file phát hành rồi chạy trên ca dựng t
 của log 08:22 / 08:30, và đối chứng số lệnh gửi với bản W136 trước khi sửa.
 
 ════════════════════════════════════════════════════════════════════
-VÌ SAO SỐ HIỆU LỆCH (w136 nhưng version 1.93.18-W200.140)
+VÌ SAO SỐ HIỆU LỆCH (w136 nhưng version 1.93.19-W200.141)
 ════════════════════════════════════════════════════════════════════
 
 w136 là bản phát hành chính đang dùng; W136 → W137 chỉ sửa phần ĐẾM và phần
 ĐỌC lịch sử, không đổi đường gửi, nên bản vá được áp TRỰC TIẾP vào
 release/botfake-ext-w136/ theo đúng yêu cầu "sửa trực tiếp trên bản mới".
-Số hiệu trong file (1.93.18-W200.140-SPEEDPROBE) là số THẬT đang chạy — đối
+Số hiệu trong file (1.93.19-W200.141-REJSRC) là số THẬT đang chạy — đối
 chiếu ở tiêu đề panel và ở dòng 🌊 WAVE.

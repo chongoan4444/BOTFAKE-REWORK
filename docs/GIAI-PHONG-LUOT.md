@@ -1370,3 +1370,72 @@ Với HAR của một lô 16–20 lệnh/s, sẽ tách được dứt điểm:
 - nếu vòng phản hồi WS **không tăng** ⇒ nghẽn ở phía script/trình duyệt (mở ống, hàng đợi, CPU);
 - nếu vòng phản hồi **tăng lên ~1–7 s** ⇒ nghẽn ở FB/edge (throttle) ⇒ phải **giảm** nhịp chứ
   không tăng, và phải chấp nhận trần thấp hơn.
+
+## 9.22 — W141 "gửi không được trong khi khách không chặn". Truy đến CÙNG nguồn nhãn.
+
+Khiếu nại: *"vẫn xảy ra tình trạng gửi không được trong khi khách không chặn"*.
+
+### Việc đầu tiên: tách nhãn "khách không có mặt" theo NGUỒN (44 log)
+
+| nguồn | số dòng | ai kết luận |
+|---|---|---|
+| **Extension — mã `1545041` của FB** | **16 094** | FB trả lời trực tiếp |
+| **Socket — nhãn `"khách hiện không có mặt / đã khóa nick"`** | **1 328 (7,6 %)** | **chính script tự suy** |
+| API `(#551)` | 987 | FB trả lời trực tiếp |
+| API `(#10)` kiểm soát thread | 6 | FB trả lời trực tiếp |
+
+94,9 % nhãn là **FB nói**. Nhưng 1 328 ca là **script tự đặt nhãn** — và trước W141 **không có
+cách nào phân biệt** hai loại này trên log, vì TỔNG HỢP chỉ in một con số `❌ Lỗi` gộp.
+
+### Pancake tự đánh giá thế nào? — `can_inbox=false 0 / 5 902`
+
+Trường `can_inbox` (Pancake dùng để nói "page còn quyền nhắn khách") xuất hiện trong **30 log**,
+tổng **5 902 ca**, và **false đúng 0 ca**. Tức **Pancake chưa từng nói khách nào bị chặn** ở bất kỳ
+lô nào — trong khi cùng các lô đó có 25 160 dòng "không có mặt". Hai nguồn tin **mâu thuẫn nhau**,
+và trước W141 không log nào in ra chỗ mâu thuẫn đó.
+
+### Lỗi thật hay lỗi giả? — đo được, và đây là giới hạn của dữ liệu hiện có
+
+| phép đo | kết quả | đọc thế nào |
+|---|---|---|
+| ❌ "không có mặt" rồi ✅ **trong CÙNG lượt (≤5 phút)** | **0 ca** | không có bằng chứng "chốt ❌ oan" trong lượt |
+| ❌ rồi ✅ ở **lượt khác**, cách < 24 h | 1 994 ca | **KHÔNG kết luận được** — cửa sổ 24 h tính theo tin cuối của **khách**, không theo tin mình gửi |
+| ❌ mà trước đó **không** có ✅ nào trong 24 h | 24 375 ca | hợp lệ nếu khách im > 24 h / đã chặn |
+
+⇒ Dữ liệu log **không đủ** để khẳng định script chốt oan. Vì vậy W141 **không sửa một nhánh
+quyết định nào**; nó làm cho lần chạy sau **tự trả lời được** câu hỏi này.
+
+### Đã sửa (W141) — chỉ ĐẾM và IN
+
+① `rejSource` đếm nhãn từ chối **theo nguồn**: `Socket(script tự suy)` · `Ext(1545041 thật)` ·
+   `API(#551)` · `API(#10)` — phân loại **Socket trước Ext** vì nhãn Socket cũng chứa chữ
+   "không có mặt" (nếu phân loại sai thứ tự, 1 328 ca Socket sẽ bị đếm oan vào Ext).
+② `canInboxByConv` lưu `can_inbox` **theo từng ca**; mục `⛔ FB BÁO KHÔNG NHẬN` in kèm cho từng ca:
+   `can_inbox=TRUE (Pancake nói khách VẪN nhận được ⇒ ❌ này BẤT THƯỜNG)` / `false` / `?` (không đoán).
+③ TỔNG HỢP in thêm khối `⛔ NGUỒN TỪ CHỐI: Socket(tự suy) n · Ext(1545041 thật) n · API(#551) n`
+   + `can_inbox của CHÍNH các ca đó: false n/N` + câu "n ca do SCRIPT kết luận, không do FB".
+
+**Đính chính:** chú thích cũ trong mã khẳng định *"HAR: can_inbox có mặt trong 91/91 lần đọc tin
+(4 false / 87 true)"*. Kiểm lại **toàn bộ 12 HAR trong repo: `can_inbox` xuất hiện 0 lần** ⇒ con số
+đó **không kiểm chứng được**. Đã ghi đính chính ngay chỗ dùng; không dùng nó để quyết định gì.
+
+**Không đổi đường gửi:** `fetch` 15=15 · `reply_inbox` 10=10 · `scheduleBuRetry` 16=16 ·
+`markDelivered` 24=24 · `acquireOutbound` 12=12 · `setLimit` 1=1 · `publish` 5=5 ·
+`logFailGrouped` 61=61 · `API_SEND_PARALLEL` 96.
+
+**Nghiệm thu:** `test-w141` **29/29** · w140 34/34 · w139 38/38 · w138 47/47 · w137 54/54 ·
+w136 29/29 · w133 25/25 · verify 453/453.
+
+### Sửa luôn lỗi của CHÍNH BỘ TEST (đã làm mất một lượt chẩn đoán)
+
+`/tmp` bị dọn giữa phiên ⇒ 4 bộ test báo "hỏng" chỉ vì thiếu file phụ, không phải mã sai.
+Nay: (a) bản đối chứng thiếu thì `git show <commit>:<path>` dựng lại; (b) số đo HAR được ghi vào
+`tools/fixtures/send12t4-measured.json` để W138 vẫn kiểm đúng số khi HAR gốc không còn.
+
+### Lần chạy tới sẽ trả lời dứt điểm
+
+Mở mục `⛔ FB BÁO KHÔNG NHẬN` trong file .txt và tìm dòng có:
+- `can_inbox=TRUE` ⇒ **Pancake nói khách nhận được mà vẫn ❌ = lỗi giả thật**, đúng điều bạn nói.
+  Khi đó phải sửa nhánh quyết định (và W141 đã có sẵn số để chứng minh trước/sau).
+- toàn `can_inbox=false` hoặc `?` ⇒ FB/Pancake đều không nói khách sống ⇒ cần một phép đo khác
+  (gửi tay đúng 1 ca rồi đối chiếu), không được đoán.

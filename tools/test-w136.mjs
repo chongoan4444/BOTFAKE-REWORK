@@ -228,10 +228,15 @@ function runBuildAuditText({ withW136 }) {
   const fn = new Function(
     'auditRows', 'manualResendList', 'deliveredIds', 'deliverHits', 'nameById', 'fmtClock',
     'isRescuing', 'fbDeadList', 'fbDeadIds', 'isSettledFinal', 'lastReasonOf',
+    /* [W141] `canInboxOf` là hàm MỚI (đọc cờ can_inbox theo từng ca). Bản W135 chưa có nó ⇒
+     * truyền một hàm trả `undefined` để bản cũ vẫn chạy được ⇒ đối chứng vẫn đúng nghĩa.
+     * Thiếu tham số này từng làm test chết bằng ReferenceError (không phải do mã sai). */
+    'canInboxOf',
     body + '\n; return buildAuditText();'
   );
   return fn(auditRows, manualResendList, deliveredIds, deliverHits, nameById, fmtClock,
-    isRescuing, fbDeadList, fbDeadIds, isSettledFinal, lastReasonOf);
+    isRescuing, fbDeadList, fbDeadIds, isSettledFinal, lastReasonOf,
+    () => undefined);
 }
 
 if (logRows.length) {
