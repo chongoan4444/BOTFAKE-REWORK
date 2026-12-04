@@ -1006,3 +1006,98 @@ nên bỏ sót tiêu đề bắt đầu bằng `--- `. Một bản vá cho việ
 **CÒN LẠI — chưa làm:** **792 chat (40 % của 2 000 ca đã phân loại) "Socket mất ACK mà chưa từng
 thử kênh thứ 2"**. Nhóm tương đương đã đo cứu **81,6 %** (18 756/22 982 lần GỬI CỨU trên 38 log).
 Muốn tự xử lý phải **thêm 1 lệnh gửi mỗi ca** ⇒ đụng chỗ có thể sinh tin trùng ⇒ chờ duyệt riêng.
+
+## 9.18 — W137 "đếm đúng": 6 lỗi số liệu + 2 lỗ hổng của chính cơ chế đo.
+
+**Yêu cầu của người dùng:** *"xử lí hết cho tôi"* — sửa **tất cả** các việc đã nêu ở lượt đọc log
+08:22 (lô 17 189) và 08:30 (lô 1 467), không chờ duyệt từng việc.
+
+Nguyên tắc của bản này: **không có con số nào được in ra mà không có bộ đếm đứng sau nó**, và
+**không kết luận nào được in ra khi mẫu chưa đủ**. Không thêm một lệnh gửi nào.
+
+### ① ACK bị cộng đôi — nguồn của mọi số sai sau đó
+
+ĐO ĐƯỢC (log 08:22, lô 17 189): `📡 ACK OK/rejected/no-ACK 2 443/0/15 697` nhưng lô chỉ phát
+**16 987** lệnh Socket và có `ACK MUỘN 1 154`. Tổng ACK ghi được **18 140 = 16 987 + 1 153**.
+
+Gốc: `classify` chạy **hai lần** cho cùng một tin khi ACK về muộn hơn hạn giữ slot —
+① `publishPromise` hết hạn ⇒ `classify({timedOut:true})` ⇒ `'noack'`;
+② gói `/ls_resp` thật về trong cửa sổ nghe ⇒ `lateP` ⇒ `classify(resp, true)` ⇒ `'ok'`.
+Cả hai lần đều gọi `recordSocketAckOutcome`.
+
+| số in trong log | trước W137 | sau W137 (đo trên cùng lô) |
+|---|---|---|
+| no-ACK | 15 697 | **≈ 14 543** |
+| tổng entry ACK | 18 140 (> 16 987 lệnh) | **16 987** (= số lệnh) |
+| ACK TB | **1 239 ms** | **≈ 13 947 ms** (= p50 thật của lô) |
+
+Sửa: `bookAck()` — mỗi tin chỉ **ghi số** một lần; lần phân xử thứ hai vẫn chạy đủ để `lateApply`
+áp ✅/❌ thật (không đổi quyết định gửi). Đếm riêng `sockLateReclass` (số lần phân xử lại) và
+`sockLateRebook` (số lần **đã chặn** ghi số) — hai số này phải bằng nhau để chứng minh đã sửa.
+
+### ② Mẫu số của "ACK TB" là tổng số ACK, không phải số ca đo được
+
+`socketAckMsTotal` chỉ cộng cho `ok/rejected` (đúng: `noack` mang **thời gian hết hạn chờ**, không
+phải thời gian ACK) nhưng mẫu số lại là 18 140 (gồm 15 697 no-ACK) ⇒ 1 239 ms vô nghĩa.
+Nay chia cho `sockAckMsSamples` (đếm thật) và **in kèm mẫu số** ngay trên dòng 📡.
+
+### ③④ "Cùng nội dung" không phải "tin này đã đi"
+
+ĐỌC LẠI 4 log, mục DÒNG THỜI GIAN: có chat có **2 dòng ✅** (vd `Kim Oanh`, `Huong Nguyen`, log
+04/12 08:30) — **không** phải gửi lặp, mà vì nội dung là câu mẫu dùng lại. Hai đường có thể gán
+một tin cũ cho lần gửi mới:
+* `historyVerdict`: `normMsg === want` nhận **mọi** tin của page trùng nội dung; biên thời gian chỉ
+  so với **mốc của lô**, không so với `sentAt` của chính ca.
+* `snippetVerdict`: biên **−60 s**; và **bỏ lọc hoàn toàn** khi `sentAt` rỗng hoặc `updated_at` NaN.
+
+Hậu quả kép: chốt ✅ oan, **và** cổng chống lặp thấy "đã có tin" ⇒ huỷ một lần bù ĐÚNG ⇒ mất tin.
+Nay cả hai dùng chung `histTimeIsThisSend()`: tin khớp nội dung chỉ là bằng chứng nếu mốc nằm
+trong `[sentAt − 5 s, sentAt + 120 s]`; thiếu mốc ⇒ `'unknown'` (giữ ⚠). Đếm được
+`histOffWindow`, `snipNoClock`, `snipOffWindow`.
+
+### ⑤ `rejectedTotal` chưa bao giờ được reset
+
+Lô **1 467 chat** in `7 263 ca FB đã từ chối` (nối tiếp số của lượt trước) trong khi
+`ACK rejected 1 261`. Khối reset chỉ xoá `fbRejectedIds` + `blockedBu`. Cùng bệnh đã sửa cho
+`extTry1545.tried` (v1.92.49) nhưng bỏ sót đúng biến này. Nay reset đủ, và thêm `noteDup` (số lần
+ghi lặp cho chat đã có) để giải thích được khoảng chênh với `ACK rejected`.
+
+### ⑥ "Nút cổ chai là Extension" in ra khi chỉ có 1–2 ca
+
+Log 08:30: `🛰 Ext: p90 3,8 s · đỉnh in-flight 15/48 (làn CHƯA đầy ⇒ nút cổ chai là Extension)`
+trong khi **chỉ 2 ca đi Ext**. Nay chỉ kết luận khi ≥ 20 ca gửi được qua Ext **và** ≥ 30 mẫu phản
+hồi; chưa đủ thì in số + `⚠ MẪU QUÁ NHỎ ⇒ CHƯA kết luận được`.
+
+### ⑦ Ngân sách dò Ext: đóng được nhưng **không có đường mở**
+
+`extFallback1545Allowed()` trả `true` khi `sinceProbe >= PROBE_REOPEN_EVERY` — nhưng
+**`sinceProbe` không có chỗ nào `++`** trong toàn file. Cộng với việc `closed` được **giữ qua các
+lượt**, một lần đóng là **đóng vĩnh viễn**. ĐO ĐƯỢC trên log 08:30: mọi dòng ⚠ đọc được đều là
+`FB báo không nhận ở kênh ext · Extension chưa được thử (ngân sách dò đang đóng)` — trong khi Ext
+vẫn gửi được 2 tin ở chính lô đó.
+
+Sửa, không thêm lệnh gửi nào (chỉ mở lại đường **thử đã có**): `noteExt1545Skip()` tăng
+`sinceProbe` đúng ở 3 nhánh bỏ ca ⇒ cửa dò-lại chạy được; cứu được 1 ca ⇒ **mở ngân sách ngay**;
+đầu mỗi lượt ngân sách **đo lại từ đầu** (giữ `closedWhy` + in lý do cũ). Ngân sách vẫn tự đóng
+theo `PROBE` / `STREAK_MAX` trong cùng lượt nếu Ext thật sự bị chặn.
+
+### ⑧ Đối soát "sót" — đúng định nghĩa của người dùng
+
+Log 08:30: `⚠ Không rõ 1 270` nhưng 🖐 chỉ có **1 268** chat (id duy nhất). Nay có
+`countUnsureNotListed()`: quét `uncertainIds`, trừ ca đã có kết luận cuối, trừ ca có trong danh
+sách gửi tay ⇒ số còn lại là **sót** (người dùng không thấy để gửi tay). Chỉ ĐỌC, in ở TỔNG HỢP,
+nghiệm thu phải **= 0**.
+
+**Nghiệm thu:** `test-w137` **54/54** · `test-w136` 29/29 · `test-w133` 25/25 · `test-verify`
+453/453. `test-w137` bóc nguyên văn `bookAck`/`classify`/`historyVerdict`/`snippetVerdict`/
+`extFallback1545Allowed`/`noteExt1545Skip`/`countUnsureNotListed` từ file phát hành rồi chạy trên
+**ca dựng từ chính số của log 08:22/08:30**, và đối chứng số lệnh gửi với bản W136 trước khi sửa:
+`fetch(` 15=15 · `reply_inbox` 10=10 · `scheduleBuRetry(` 16=16 · `scheduleSocketVerify(` 3=3 ·
+`markDelivered(` 24=24 · `acquireOutbound(` 12=12 · `publish(` 5=5 · `stable` md5 không đổi.
+
+**Bản phát hành:** `release/botfake-ext-w136/` (`1.93.15-W200.137-COUNTFIX`).
+
+**RÚT LẠI (lần 15):** lượt trước tôi nói *"1 268 ca ⚠ là do ngân sách dò Ext đóng"*. Hướng thì
+đúng, nhưng **con số 1 268 tôi suy từ chính câu log, không phải từ một bộ đếm** — và trong file
+log chỉ có **9 dòng gộp** mang câu đó. Từ W137 việc này có bộ đếm thật
+(`extTry1545.skippedClosed`) để lần sau không phải suy.

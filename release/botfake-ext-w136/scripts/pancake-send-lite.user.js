@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BOTFAKE LITE (Wave 200 · Tab + Clipboard)
 // @namespace    salescript
-// @version      1.93.14-w200.136-deadfix
+// @version      1.93.15-w200.137-countfix
 // @description  BOTFAKE — nền v1.91.72 Tab + Clipboard, điều phối Wave 200 cục bộ trong tab Pancake (4 làn chính + 2 làn bù song song).
 // @author       SALESCRIPT
 // @match        https://pancake.vn/*
@@ -62,7 +62,7 @@
   /* ============================ HẰNG SỐ ============================ */
 
   const PANEL_ID = 'ssb-root';          // ssb = SaleScript Bulk — không đụng pk-*/adj-*/pancake-* của script khác
-  const APP_VERSION = '1.93.14-W200.136-DEADFIX'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
+  const APP_VERSION = '1.93.15-W200.137-COUNTFIX'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
   const STYLE_ID = 'ssb-style';
 
   const MAX_NAME_LIST = 12;             // số tên hiển thị khi xác nhận
@@ -4985,6 +4985,36 @@
     // Phân loại kết quả từ gói /ls_resp của FB (dùng chung cho cả đường chờ ACK lẫn đường bắn-nhả)
     // `lateMode` = gói này về SAU hạn chờ giữ slot (cửa sổ nghe). Khi đó KHÔNG được kết luận
     // 'noack' cho việc thiếu payload (đã hết hạn chờ từ trước rồi), và phải đi đường phục hồi.
+    /* ═══ [v1.93.15/W137] MỘT TIN CHỈ ĐƯỢC GHI MỘT KẾT QUẢ ACK ═══
+     * ĐO ĐƯỢC (lô 17 189 chat, log 08:22:26, bản W200.134):
+     *   `📡 ACK OK/rejected/no-ACK 2 443/0/15 697` mà lô chỉ phát **16 987** lệnh Socket
+     *   và `✅ 5 202` (trong đó Socket 5 000). Tổng ACK ghi được = 2 443 + 15 697 = **18 140**
+     *   = 16 987 + **1 153**. Chênh đúng bằng `ACK MUỘN 1 154` của cùng lô (1 ca không kịp phân xử).
+     * GỐC: `classify` bị gọi HAI LẦN cho cùng một tin khi ACK về muộn hơn hạn giữ slot:
+     *   ① `publishPromise` timeout ⇒ `classify({success:false,data:null,timedOut:true})` ⇒ 'noack';
+     *   ② gói /ls_resp thật về trong cửa sổ nghe ⇒ `lateP` ⇒ `classify(resp,true)` ⇒ 'ok'/'rejected'.
+     *   Cả hai lần đều gọi `recordSocketAckOutcome` ⇒ mẫu số bị thổi lên.
+     * Hệ quả đọc sai (đã rút lại 2 kết luận cũ dựa trên số này):
+     *   • `no-ACK 15 697` ⇒ số THẬT ≈ 15 697 − 1 154 = **14 543** (mỗi ca muộn đếm 2 lần).
+     *   • `ACK TB 1 239 ms` chia cho 18 140 entry trong khi chỉ ~2 443 entry mang thời gian đo
+     *     được ⇒ trung bình nhỏ hơn thật rất nhiều (xem ② sửa mẫu số ở dòng in).
+     * NAY: nhớ kết quả ĐÃ GHI của từng tin; lần phân xử thứ hai KHÔNG ghi lại, chỉ nói rõ
+     * "lần này là bản ghi đè" để dòng 🔔 đối chiếu được. KHÔNG đổi bất kỳ quyết định gửi nào:
+     * `settleSocketResult` vẫn nhận đúng kết quả mới nhất như cũ. */
+    const ackBooked = { kind: '', verdict: null };
+    const bookAck = (kind, verdict) => {
+      /* Lần đầu ⇒ ghi như cũ (giữ nguyên toàn bộ hành vi cũ).
+       * Lần sau (ACK muộn) ⇒ KHÔNG ghi `recordSocketAckOutcome` nữa, chỉ đếm riêng để dòng 🔔
+       * chứng minh được "đã sửa đếm" mà không phải suy đoán. */
+      if (!ackBooked.kind) {
+        ackBooked.kind = kind;
+        ackBooked.verdict = verdict;
+        return true;
+      }
+      sendDiag.sockLateRebook = (sendDiag.sockLateRebook || 0) + 1;
+      ackBooked.verdict = verdict;
+      return false;
+    };
     const classify = (g, lateMode) => {
       if (!(g && g.payload)) {
         /* [v1.92.49] ACK về muộn mà KHÔNG có payload ⇒ không kết luận được gì. Trước đây nhánh
@@ -4992,7 +5022,7 @@
          * "không có ca muộn nào". Nay đếm riêng để lần sau đọc được thật. */
         if (lateMode) sendDiag.sockLateNoack = (sendDiag.sockLateNoack || 0) + 1;
         socketNoAckStreak[pageId] = (socketNoAckStreak[pageId] || 0) + 1;
-        recordSocketAckOutcome('noack', Date.now() - publishedAt, pageId);
+        if (bookAck('noack', 'noack')) recordSocketAckOutcome('noack', Date.now() - publishedAt, pageId);
         noteAckWindowOutcome(pageId, mySilent);
         // Publish ĐÃ được giao cho helper rồi mới mất phản hồi: socket chết lúc này KHÔNG
         // chứng minh được frame chưa đi (FB có thể đã nhận) → 'noack' = không rõ, cấm bù
@@ -5002,13 +5032,13 @@
       socketNoAckStreak[pageId] = 0;
       let resp = null;
       try { resp = JSON.parse(stripJsonPrefix(g.payload)); } catch (e) {
-        recordSocketAckOutcome('noack', Date.now() - publishedAt, pageId);
+        if (bookAck('noack', 'noack')) recordSocketAckOutcome('noack', Date.now() - publishedAt, pageId);
         return { kind: 'noack', publishedAt: publishedAt };
       }
       const replaced = helper.findAllBlockActions(resp.step, 'replaceOptimsiticMessage') || [];
       const failed = helper.findAllBlockActions(resp.step, 'markOptimisticMessageFailed') || [];
       if (failed.length && !replaced.length) {
-        recordSocketAckOutcome('rejected', Date.now() - publishedAt, pageId);
+        if (bookAck('rejected', 'rejected')) recordSocketAckOutcome('rejected', Date.now() - publishedAt, pageId);
         if (!lateMode && onRejected) { try { onRejected(); } catch (eRJ) { /* ignore */ } }
         if (lateMode && lateApply) lateApply('rejected', Date.now() - publishedAt);
         return { kind: 'rejected' };
@@ -5017,7 +5047,7 @@
       // nhưng ảnh bị từ chối (failed.length > 0), TUYỆT ĐỐI không được trả về 'ok' (sẽ làm mất ảnh mà chỉ có chữ!),
       // mà phải báo 'photo_failed_text_ok' để sendViaSocket upload fbId mới và bắn bù riêng phần ảnh!
       if (hasPhoto && hasText && failed.length > 0 && replaced.length > 0) {
-        recordSocketAckOutcome('rejected', Date.now() - publishedAt, pageId);
+        if (bookAck('rejected', 'photo_failed_text_ok')) recordSocketAckOutcome('rejected', Date.now() - publishedAt, pageId);
         if (!lateMode && onRejected) { try { onRejected(); } catch (eRJ2) { /* ignore */ } }
         return { kind: 'photo_failed_text_ok' };
       }
@@ -5031,10 +5061,10 @@
       const errFlag = !!(resp && (resp.error || resp.error_code != null
         || (Array.isArray(resp.errors) && resp.errors.length) || resp.success === false));
       if (!replaced.length && errFlag) {
-        recordSocketAckOutcome('noack', Date.now() - publishedAt, pageId);
+        if (bookAck('noack', 'noack')) recordSocketAckOutcome('noack', Date.now() - publishedAt, pageId);
         return { kind: 'noack', publishedAt: publishedAt };
       }
-      recordSocketAckOutcome('ok', Date.now() - publishedAt, pageId);
+      if (bookAck('ok', 'ok')) recordSocketAckOutcome('ok', Date.now() - publishedAt, pageId);
       if (lateMode && lateApply) lateApply('ok', Date.now() - publishedAt);
       return { kind: 'ok' };
     };
@@ -5051,6 +5081,11 @@
       lateP.then((resp) => {
         try {
           if (!resp) return;
+          /* [W137] ĐÂY LÀ LẦN PHÂN XỬ THỨ HAI của cùng một tin (lần 1 là `classify(g)` ở trên,
+           * khi `publishPromise` hết hạn chờ). `bookAck` chặn phần GHI SỐ, còn `classify` vẫn
+           * chạy đủ để `lateApply` (✅/❌ thật) được áp — không đổi quyết định gửi.
+           * Đếm riêng vào `sockLateReclass` để dòng 🔔 đối chiếu được với `sockLateAck`. */
+          sendDiag.sockLateReclass = (sendDiag.sockLateReclass || 0) + 1;
           classify(resp, true);
         } catch (eL2) {
           try { sendDiag.sockLateAckErr = (sendDiag.sockLateAckErr || 0) + 1; } catch (eL3) { /* ignore */ } // ⚠ giữ nguyên, KHÔNG bắn lại
@@ -5591,6 +5626,7 @@
                 return;
               }
               if (hasExt1545 && !extFallback1545Allowed()) {
+                noteExt1545Skip(); // [W137] ⑦ đếm ca bị bỏ vì ngân sách đóng
                 /* [v1.93.3] FB ĐÃ BÁO KHÔNG NHẬN ĐƯỢC ⇒ ❌, KHÔNG vào danh sách gửi tay.
                  * Chốt của người dùng: "chặn là chặn, gửi không được, gửi tay cũng không được".
                  * Ca CHƯA từng bị FB từ chối (chỉ hết ngân sách dò Ext) vẫn giữ ⚠ như cũ —
@@ -8608,11 +8644,18 @@
         }
         if (isFbRejected(conv.id) && !conv.__extFallback1545) {
           fbRejectStats.blockedBu = (fbRejectStats.blockedBu || 0) + 1;
+          noteExt1545Skip(); // [W137] ⑦ đếm ca bị bỏ vì ngân sách đóng ⇒ cửa dò-lại chạy được
           /* [W133] KHÔNG chốt ❌ + KHÔNG rút khỏi danh sách gửi tay khi chưa hề thử Extension.
            * Giữ ⚠ (chưa gửi) ⇒ vào 🖐 CẦN GỬI TAY, đúng như chú thích của chính đoạn này.
            * Chỉ áp cho ca CHƯA từng gửi được byte nào; ca đã gửi thì không tới đây. */
+          /* [W137] ⑦ CÂU NÀY PHẢI NÓI SỐ ĐO THẬT CỦA CHÍNH LÔ NÀY, không phải một lý do chung
+           * chung: ngân sách đóng ở đâu, đã đo bao nhiêu ca, cứu được mấy. Nếu `tried`/`saved`
+           * đều 0 thì câu này tự nói ra là ngân sách đóng do LƯỢT TRƯỚC — đúng sự thật (và từ
+           * W137, lượt mới mở lại ngân sách nên trường hợp đó không còn). */
           return { ok: false, sent: false, uncertain: true, tried: triedCh.slice(),
-            error: 'FB báo không nhận ở kênh ' + ch + ' · Extension chưa được thử (ngân sách dò đang đóng)'
+            error: 'FB báo không nhận ở kênh ' + ch + ' · Extension chưa được thử (ngân sách dò đang đóng:'
+              + ' đã định bắn ' + extTry1545.tried + ' ca, cứu ' + extTry1545.saved
+              + ', lý do đóng ' + (extTry1545.closedWhy || '?') + ')'
               + ' — ca này CHƯA gửi · GIỮ ⚠ (vào danh sách gửi tay)' };
         }
         /* [v1.92.41] "NGƯỜI NÀY HIỆN KHÔNG CÓ MẶT" (1545041) là lỗi CỦA KÊNH, không phải bằng
@@ -8636,6 +8679,7 @@
             };
           }
           conv.__extFallback1545 = true;
+          noteExt1545Skip(); // [W137] ⑦ đếm ca bị bỏ vì ngân sách đóng ⇒ cửa dò-lại chạy được
           /* ═══ [v1.92.66] CÂU NÀY TỪNG LÀ LỜI NÓI DỐI — ĐÃ SỬA ═══
            * Bản cũ in CỐ ĐỊNH: "đã đo 200 ca thì Extension cũng bị chặn". Lô 19:48 lặp câu đó
            * 3 611 lần trong khi `extTry1545.tried` = 0 và KHÔNG có dòng 🔒 nào ⇒ chưa từng đo
@@ -9777,6 +9821,13 @@
     //   (␣→✅) nhờ nghe muộn ⇒ mỗi ca ở đây là MỘT TIN KHÔNG BỊ TRÙNG.
     sockAckHoldExpired: 0, sockAckSilent: 0, sockLateAck: 0, sockLateOk: 0, sockLateRejected: 0,
     sockLateAckErr: 0, sockLateUnapplied: 0, sockLateNoack: 0,
+    /* [W137] BA BỘ ĐẾM CHỨNG MINH "ĐÃ SỬA ĐẾM ACK BỊ CỘNG ĐÔI" (xem `bookAck` ở 4 985):
+     *   sockLateReclass  = số lần phân xử THỨ HAI trên cùng một tin (đúng số ca ACK về muộn);
+     *   sockLateRebook   = trong số đó, số lần ĐÃ BỊ CHẶN ghi số (chính là phần trước đây cộng đôi);
+     *   sockAckMsSamples = số mẫu thật của ACK TB (chỉ ok/rejected), để in mẫu số đúng.
+     * Nghiệm thu: `sockLateReclass === sockLateRebook` và `socketAckOk + socketAckRejected +
+     * socketNoAck ≤ số lệnh Socket đã phát`. */
+    sockLateReclass: 0, sockLateRebook: 0, sockAckMsSamples: 0,
     apiQueued: 0, apiStarted: 0, apiFetchAttempts: 0, apiSuccess: 0, apiRejected: 0, apiUnknown: 0,
     api429: 0, api429Retries: 0, apiCancelled: 0, apiFallback: 0,
     apiQueueWaitMsTotal: 0, apiQueueWaitMsMax: 0, apiFetchMsTotal: 0, apiFetchMsMax: 0,
@@ -9917,6 +9968,7 @@
       // lô 13:42 in "ACK TB/max 5263/5263 · bucket ≥5s = 1" cho một ca mất ACK ⇒ p50/p90 lệch
       // ⇒ "ngưỡng nhanh" sai. Chỉ ok/rejected mới là ACK.
       if (kind === 'ok' || kind === 'rejected') {
+        sendDiag.sockAckMsSamples = (sendDiag.sockAckMsSamples || 0) + 1; // [W137] mẫu số THẬT
         sendDiag.socketAckMsTotal += ms;
         sendDiag.socketAckMsMax = Math.max(sendDiag.socketAckMsMax, ms);
         if (ms < 250) sendDiag.socketAckLt250++;
@@ -10017,7 +10069,18 @@
    * "chưa có kết quả" (quá hạn / không rõ) chỉ tính vào bộ đếm riêng, KHÔNG đóng sổ. */
   function noteExt1545Outcome(kind) {
     if (!extTry1545) return;
-    if (kind === 'saved') { extTry1545.saved++; extTry1545.streak = 0; return; }
+    if (kind === 'saved') {
+      extTry1545.saved++; extTry1545.streak = 0;
+      /* [W137] ⑦ Ext vừa CỨU ĐƯỢC ⇒ nó còn sống ⇒ mở lại ngân sách ngay. Trước đây `saved > 0`
+       * chỉ chặn việc ĐÓNG thêm, không mở được cái đã đóng. */
+      if (extTry1545.closed) {
+        extTry1545.closed = false;
+        extTry1545.sinceProbe = 0;
+        try { logLine('🔓 MỞ LẠI ngân sách dò Extension: vừa cứu được 1 ca (cứu ' + extTry1545.saved
+          + ' · lý do đóng cũ: ' + (extTry1545.closedWhy || '?') + ') ⇒ thử Ext tiếp cho ca sau.'); } catch (eOp) { /* ignore */ }
+      }
+      return;
+    }
     if (kind === 'blocked') noteExt1545Fail();          // 1545041 / không gửi được: bằng chứng
     else extTry1545.unknown = (extTry1545.unknown || 0) + 1; // quá hạn / không rõ
   }
@@ -10061,6 +10124,34 @@
   }
   /** Ghi nhận MỘT CA ĐÃ ĐỊNH BẮN QUA EXT (không cần biết kết quả). Đây là bộ đếm mà bản cũ
    *  thiếu: `tried` cũ chỉ tăng ở 2 nhánh, và không nhánh nào tự kiểm tra ngưỡng. */
+  /* ═══ [W137] ⑦ NGÂN SÁCH DÒ EXT BỊ KẸT ĐÓNG VĨNH VIỄN — ĐO ĐƯỢC, ĐÂY LÀ GỐC CỦA 1 268 CA ⚠ ═══
+   * ĐO TRÊN LOG 04/12 08:30 (lô 1 467 chat, Gửi nhanh TẮT):
+   *   `⚠ Không rõ: 1 270` chat, và mọi dòng ⚠ đọc được trong sổ đều là
+   *   "FB báo không nhận ở kênh ext · Extension chưa được thử (ngân sách dò đang đóng)".
+   *   Trong cùng lô: `⏱ GIỮ SLOT … ext` trống, `peak Ext queue/active 0/7`, và **2 ca gửi được
+   *   qua Ext** (`✅ [API 1 · Socket 196 · Ext 2]`).
+   *   Cảnh báo của tôi ở lượt trước ("1 268 ca do ngân sách dò đóng") là ĐÚNG HƯỚNG, nhưng con
+   *   số 1 268 suy ra từ chính câu này, không phải từ một bộ đếm — nay có bộ đếm riêng (bên dưới).
+   * GỐC THẬT, đọc code mới thấy: `sinceProbe` KHÔNG BAO GIỜ được tăng. Nó bị đọc ở
+   * `extFallback1545Allowed()` (`return sinceProbe >= PROBE_REOPEN_EVERY`) và bị ĐẶT VỀ 0 ở
+   * `noteExt1545Attempt()`, nhưng không có chỗ nào `++`. Vì `closed` lại ĐƯỢC GIỮ qua các lượt
+   * (xem khối reset: "giữ `closed` của lượt trước"), một lần đóng ở bất kỳ lượt nào ⇒
+   * **đóng vĩnh viễn cho mọi lượt sau**, và cửa mở duy nhất phụ thuộc đúng biến không bao giờ tăng.
+   * HỆ QUẢ: mọi ca "FB báo không nhận" đi thẳng vào ⚠ + danh sách gửi tay mà KHÔNG được thử
+   * Ext một lần nào — dù Ext còn sống (2 ca ✅ Ext của chính lô đó chứng minh điều này).
+   * SỬA (3 việc, KHÔNG thêm lệnh gửi nào — chỉ mở lại đường THỬ ĐÃ CÓ):
+   *   ① `noteExt1545Skip()`: đếm đúng số ca bị bỏ vì ngân sách đóng (tăng `sinceProbe`) ⇒ cửa
+   *      "dò lại 1 ca mỗi PROBE_REOPEN_EVERY ca bị bỏ" thật sự chạy được;
+   *   ② cứu được 1 ca ⇒ MỞ NGÂN SÁCH ngay (`saved > 0` ⇒ `closed = false`): Ext sống lại thì
+   *      không có lý do gì tiếp tục bỏ qua nó;
+   *   ③ đầu MỖI LƯỢT ngân sách được ĐO LẠI TỪ ĐẦU (xem khối reset) — vì lý do đóng của lượt
+   *      trước (FB chặn tạm thời) không phải là số đo của lượt này. Vẫn in ra lý do cũ.
+   * Ngân sách vẫn tự đóng theo `PROBE`/`STREAK_MAX` trong CÙNG lượt nếu Ext thật sự bị chặn. */
+  function noteExt1545Skip() {
+    if (!extTry1545.closed) return;
+    extTry1545.sinceProbe = (extTry1545.sinceProbe || 0) + 1;
+    extTry1545.skippedClosed = (extTry1545.skippedClosed || 0) + 1; // [W137] số ca BỎ vì đóng
+  }
   function noteExt1545Attempt() {
     /* PHANH CỨNG — đây chính là chỗ 1.92.65 thiếu. `tried` là bộ đếm DUY NHẤT mà cả hai nhánh
      * định-bắn Ext đều đi qua, nên nó luôn nhìn thấy sự thật dù `.then` của chuỗi bù có chạy hay
@@ -10170,16 +10261,23 @@
    * cổng chứng minh vắng mặt, không đổi số lần gửi của bất kỳ ca nào khác. Ca bị chặn bù
    * vẫn được chốt ❌ + vào danh sách gửi tay y như ca ❌ bình thường (không im lặng mất tin). */
   const fbRejectedIds = new Map(); // convId → { at, why } FB đã trả lời dứt khoát "chưa nhận được"
+  /* [W137] ĐẾM CẢ SỐ LẦN GHI LẶP ĐỂ ĐỐI CHIẾU ĐƯỢC VỚI `📡 ACK rejected`.
+   * Đo trên log 04/12: `ACK rejected 1 261` nhưng dòng 🛟 chỉ được phép cộng 1 lần/chat ⇒ hai số
+   * KHÔNG BAO GIỜ bằng nhau. Trước W137 không có số nào giải thích khoảng chênh ⇒ dễ đọc sai
+   * (đã đọc sai thật). Nay in riêng `noteDup` = số lần ghi cho chat ĐÃ có trong sổ (1 chat có
+   * thể bị API + ACK + Ext cùng ghi). Chỉ ĐẾM. */
   function noteFbRejected(convId, why) {
     if (!convId) return;
-    /* [W133] Chỉ đếm ca MỚI — không đếm lại khi cùng chat bị ghi 2 lần (API rồi ACK). */
-    try { if (!fbRejectedIds.has(String(convId))) fbRejectStats.rejectedTotal++; } catch (eD) { /* ignore */ }
+    try {
+      if (!fbRejectedIds.has(String(convId))) fbRejectStats.rejectedTotal++;
+      else fbRejectStats.noteDup = (fbRejectStats.noteDup || 0) + 1;
+    } catch (eD) { /* ignore */ }
     try { fbRejectedIds.set(String(convId), { at: Date.now(), why: String(why || '') }); } catch (e) { /* ignore */ }
   }
   function isFbRejected(convId) {
     try { return !!(convId && fbRejectedIds.has(String(convId))); } catch (e) { return false; }
   }
-  const fbRejectStats = { blockedBu: 0, rejectedTotal: 0 };
+  const fbRejectStats = { blockedBu: 0, rejectedTotal: 0, noteDup: 0 }; // [W137] noteDup = ghi lặp cho chat đã có
   /* [W133] ĐẾM ĐÚNG "CA FB TỪ CHỐI" — dòng 🛟 cũ đọc `extTry1545.tried` nên khi dò Ext
    * không chạy nó in "KHÔNG có ca nào (không có lỗi 1545041)". ĐO ĐƯỢC trên log 11:43
    * (lô 183, bản W200.132-SOTFIX):
@@ -10298,6 +10396,25 @@
     return { rescuing: rescuing, waiting: waiting };
   }
   function countRescuing() { return countResendSplit().rescuing; }
+  /* ═══ [W137] ⑧ ĐỐI SOÁT "SÓT": số ca đang ở ⚠ mà KHÔNG có trong danh sách gửi tay ═══
+   * ĐO ĐƯỢC (log 04/12 08:30): `⚠ Không rõ: 1 270` nhưng 🖐 chỉ có **1 268** chat (id duy nhất,
+   * không trùng). Chênh 2 ca. Hàm ghi danh sách chỉ thêm khi Set chưa có; và
+   * `dropManualResend()` xoá khi chat được chốt ✅/❌ — đúng thiết kế. Nhưng nếu một ca bị gỡ khỏi
+   * danh sách mà KHÔNG được chốt, người dùng sẽ không bao giờ thấy nó ⇒ đúng định nghĩa "sót".
+   * Hàm này quét `uncertainIds` và đếm những ca không còn trong `manualResendIds` và chưa có kết
+   * luận cuối. CHỈ ĐỌC: không thêm/xoá gì, không đổi lần gửi nào.
+   * Nghiệm thu: số này phải bằng 0. */
+  function countUnsureNotListed() {
+    let n = 0;
+    try {
+      Object.keys(uncertainIds).forEach((k) => {
+        if (isSettledFinal(k)) return;
+        if (manualResendIds.has(String(k))) return;
+        n++;
+      });
+    } catch (eCU) { /* ignore */ }
+    return n;
+  }
   function countManualResendWait() { return countResendSplit().waiting; }
   const extVerifyPending = {}; // convId → runSeq đang chờ kiểm chứng sau khi Ext timeout
   // [v1.91.79] Ca ĐỌC LẠI nhịp giãn: KHÔNG được tính vào "đang chờ" của bảng TỔNG HỢP.
@@ -10542,10 +10659,19 @@
       const eligibleAfterUnavailable = Math.max(0, c.total - sendDiag.recipientUnavailable);
       const eligibleSuccessPct = eligibleAfterUnavailable ? (c.okTotal / eligibleAfterUnavailable) * 100 : 0;
       const socketAckCount = sendDiag.socketAckOk + sendDiag.socketAckRejected + sendDiag.socketNoAck;
-      const socketAckAvgMs = socketAckCount ? Math.round(sendDiag.socketAckMsTotal / socketAckCount) : 0;
+      /* [W137] ② MẪU SỐ CỦA "ACK TB" TỪNG LÀ TỔNG SỐ ACK — SAI.
+       * ĐO ĐƯỢC: lô 17 189 in `ACK TB/max 1 239/17 590ms` với `ACK OK/rejected/no-ACK
+       * 2 443/0/15 697`. `socketAckMsTotal` CHỈ cộng cho ok/rejected (đúng — 'noack' mang thời
+       * gian HẾT HẠN CHỜ chứ không phải thời gian ACK), nhưng mẫu số lại là 18 140 (gồm cả
+       * 15 697 no-ACK) ⇒ 1 239 ms là con số KHÔNG có nghĩa. ACK thật của lô đó, đo bằng
+       * p50/p90 của cùng dòng 🔔: **13 947 / 16 848 ms**.
+       * Nay chia đúng `sockAckMsSamples` (chỉ ok/rejected) và in kèm mẫu số. */
+      const socketAckAvgMs = sendDiag.sockAckMsSamples
+        ? Math.round(sendDiag.socketAckMsTotal / sendDiag.sockAckMsSamples) : 0;
       const socketLaneFinal = getPageSocketLaneStats();
       /* [v1.92.56] Tính MỘT lần rồi dùng cho cả hai nhãn (trước đây gọi 2 hàm × 2 lần). */
       const resendSplit = countResendSplit();
+      const unsureNotListed = countUnsureNotListed(); // [W137] ⑧ đối soát "sót" (phải = 0)
       const apiStartedSafe = Math.max(1, sendDiag.apiStarted);
       const apiFetchSafe = Math.max(1, sendDiag.apiFetchAttempts);
       const apiStatuses = Object.keys(sendDiag.apiStatusCounts).sort((a, b) => Number(a) - Number(b))
@@ -10630,16 +10756,24 @@
               + (extTry1545.unknown ? ' · chưa có kết quả ' + extTry1545.unknown : '')
               /* [v1.92.66] Nói rõ ĐÓNG VÌ LÝ DO GÌ (streak hay đủ mẫu) — bản cũ chỉ in "ĐÓNG"
                * nên không phân biệt được "đã đo 200 ca" với "30 ca liên tiếp bị từ chối". */
+              /* [W137] ⑦ IN CẢ SỐ CA BỊ BỎ VÌ NGÂN SÁCH ĐÓNG. Trước đây con số này không tồn tại
+               * ⇒ phải suy từ các dòng ⚠ (đã suy sai một lần: 1 268 ca đo được chỉ 9 dòng gộp).
+               * Nay `skippedClosed` là bộ đếm thật, và mỗi ca bị bỏ đều mở dần cửa dò lại. */
               + (extTry1545.closed
                 ? ' · ĐÓNG (' + (extTry1545.closedWhy === 'streak'
                     ? extTry1545.streak + ' ca liên tiếp bị từ chối'
                     : 'đủ ' + extTry1545.PROBE + ' ca đã định bắn') + ', cứu 0 ⇒ phần còn lại vào danh sách gửi tay)'
                 : '')
+              + (extTry1545.skippedClosed
+                ? ' · bỏ vì ngân sách đóng ' + extTry1545.skippedClosed + ' ca (mỗi '
+                  + extTry1545.PROBE_REOPEN_EVERY + ' ca bị bỏ ⇒ dò lại 1 ca)' : '')
             /* [W133] KHÔNG được nói "không có ca nào" khi `rejectedTotal` > 0.
              * Đo được: log 11:43 có 2 ca ACK rejected mà dòng này in "KHÔNG có ca nào". */
             : ' | 🛟 Dò Ext cho ca FB từ chối: KHÔNG dò Ext lần nào'
               + (fbRejectStats.rejectedTotal
-                ? ' — NHƯNG CÓ ' + fbRejectStats.rejectedTotal + ' ca FB đã từ chối'
+                ? ' — NHƯNG CÓ ' + fbRejectStats.rejectedTotal + ' ca FB đã từ chối (mỗi ca = 1 chat)'
+                  + (fbRejectStats.noteDup ? ' (ghi lặp ' + fbRejectStats.noteDup + ' lần cho chat đã có —'
+                    + ' nên KHÔNG bằng số ACK rejected)' : '')
                   + (extTry1545.closed ? ' (ngân sách dò Ext ĐANG ĐÓNG ⇒ vào danh sách gửi tay)'
                     : ' ⇒ kiểm tra dòng 🚫 bên dưới')
                 : ' (không có ca nào bị FB từ chối)'))
@@ -10648,16 +10782,38 @@
            * trong khi làn đặt 48–96 ⇒ nâng sàn/trần làn KHÔNG làm lô nhanh hơn. In số đo thật
            * (p90 phản hồi + đỉnh in-flight) ngay trong TỔNG HỢP để so với HAR mỗi lô. */
           + ((extSendCtl.latSamples.length || extSendCtl.peakActive)
-            ? ' | 🛰 Ext: p90 phản hồi ' + (extLatP90() ? (extLatP90() / 1000).toFixed(1).replace('.', ',') + ' s' : '—')
-              + ' · đỉnh in-flight ' + (extSendCtl.peakActive || 0) + '/' + extSendLane.getLimit()
-              + ((extSendCtl.peakActive || 0) < extSendLane.getLimit()
-                ? ' (làn CHƯA đầy ⇒ nút cổ chai là Extension, không phải làn)' : ' (làn ĐÃ đầy ⇒ nâng làn mới có ích)')
+            /* ═══ [W137] ⑥ KHÔNG ĐƯỢC KẾT LUẬN "NÚT CỔ CHAI" TỪ 1–2 CA ═══
+             * ĐO ĐƯỢC: log 04/12 08:30 (lô 1 467 chat) in
+             *   `🛰 Ext: p90 phản hồi 3,8 s · đỉnh in-flight 15/48 (làn CHƯA đầy ⇒ nút cổ chai
+             *    là Extension, không phải làn)`
+             * trong khi chỉ có **2 ca** đi Ext (`✅ [API 1 · Socket 196 · Ext 2]`). Đỉnh in-flight
+             * 15 chỉ là 15 lệnh ĐỒNG THỜI, không phải 15 ca/nhịp ⇒ câu kết luận đó là suy đoán.
+             * NAY: chỉ kết luận khi MẪU ĐỦ LỚN (≥ EXT_CONCLUDE_MIN_N ca gửi được + ≥ 30 mẫu
+             * phản hồi). Chưa đủ mẫu thì IN SỐ và nói rõ "chưa kết luận được". */
+            ? (function () {
+              const nOut = (c.okExt || 0);
+              const nLat = extSendCtl.latSamples.length || 0;
+              const enough = (nOut >= 20) && (nLat >= 30);
+              return ' | 🛰 Ext: p90 phản hồi ' + (extLatP90() ? (extLatP90() / 1000).toFixed(1).replace('.', ',') + ' s' : '—')
+                + ' (' + nLat + ' mẫu) · đỉnh in-flight ' + (extSendCtl.peakActive || 0) + '/' + extSendLane.getLimit()
+                + ' · gửi được qua Ext ' + nOut + ' ca'
+                + (!enough
+                  ? ' ⚠ MẪU QUÁ NHỎ ⇒ CHƯA kết luận được nút cổ chai (bản trước in "nút cổ chai là Extension"'
+                    + ' khi chỉ có 1–2 ca — đó là suy đoán, đã rút lại)'
+                  : ((extSendCtl.peakActive || 0) < extSendLane.getLimit()
+                    ? ' (làn CHƯA đầy ⇒ nút cổ chai là Extension, không phải làn)' : ' (làn ĐÃ đầy ⇒ nâng làn mới có ích)'));
+            })()
             : '')
           + (resendSplit.rescuing ? ' | ⏳ ĐANG CỨU tự động: ' + resendSplit.rescuing + ' chat (Extension, ~10–13 s)' : '')
           /* [v1.92.63] KHÔNG ĐƯỢC KHẲNG ĐỊNH "CẦN GỬI TAY" KHI CÒN CA ĐANG KIỂM CHỨNG.
            * Log 20:41:43: in `🖐 CẦN GỬI TAY: 5 chat` lúc 22 s, rồi 30 s CẢ 5 ca lật ✅.
            * Câu đó là lệnh mời người dùng gửi tay ⇒ gửi là khách nhận 2 tin.
            * Nay tách 2 câu, chỉ dùng từ "CẦN GỬI TAY" khi đã hết kiểm chứng: */
+          /* [W137] ⑧ TỰ KHAI SỐ CA "⚠ KHÔNG VÀO ĐƯỢC DANH SÁCH GỬI TAY" — đây là định nghĩa
+           * "sót" của người dùng. Phải bằng 0 mới được coi là không sót. */
+          + (unsureNotListed
+            ? ' | ⛔ SÓT: ' + unsureNotListed + ' ca ⚠ KHÔNG có trong danh sách gửi tay'
+              + ' (lỗi của sổ — người dùng sẽ không thấy để gửi tay)' : '')
           + (resendSplit.waiting
             ? (verifyLeftNow > 0
               ? ' | ⏳ TẠM ⚠ chưa kết luận: ' + resendSplit.waiting + ' chat — ĐANG kiểm chứng, CHƯA gửi tay'
@@ -10674,8 +10830,14 @@
               + (sockRescueStats.tried ? ' · 🛟 chứng minh vắng mặt ⇒ gửi cứu 1 lần ' + sockRescueStats.tried : '')
               /* [v1.93.1] Cổng mới phải TỰ KHAI. Số này càng lớn thì càng nhiều lần bù vô ích
                * đã chặn được (log 21/11: 577 ca bù, 573 trong đó là ca FB đã báo không nhận). */
-              + (fbRejectStats.blockedBu ? ' · 🚫 FB báo không nhận ⇒ chặn bù ' + fbRejectStats.blockedBu
-                + ' ca (GIỮ ⚠ — vào danh sách gửi tay, KHÔNG chốt ❌ khi chưa thử Ext)' : '')
+              /* [W137] ⑤ NÓI ĐÚNG SỰ THẬT CỦA SỐ NÀY.
+               * `blockedBu` là SỐ LẦN chặn (một chat có thể bị chặn ở nhiều nhánh), còn
+               * `rejectedTotal` là SỐ CHAT FB đã từ chối trong LƯỢT NÀY (nay đã reset đúng).
+               * Trước W137 dòng này in `rejectedTotal` tích luỹ qua nhiều lượt ⇒ lô 1 467 chat
+               * in "7 263 ca FB đã từ chối" (xem khối reset ⑤). */
+              + (fbRejectStats.blockedBu ? ' · 🚫 FB báo không nhận ⇒ chặn bù ' + fbRejectStats.blockedBu + ' lần'
+                + (fbRejectStats.rejectedTotal ? ' (' + fbRejectStats.rejectedTotal + ' chat khác nhau)' : '')
+                + ' — GIỮ ⚠, vào danh sách gửi tay, KHÔNG chốt ❌ khi chưa thử Ext' : '')
             : '')
           + ((sendDiag.buProofGated || sendDiag.buProofPresent || sendDiag.buProofCancelled)
             ? ' | 🛡 Cổng chống lặp: chặn bù mù ' + sendDiag.buProofGated + ' ca · tin ĐÃ tới (hủy bù) ' + sendDiag.buProofCancelled
@@ -10829,6 +10991,14 @@
           + waveDiag.gateBgPendingMax + ')');
         logLine('📡 SOCKET: ACK OK/rejected/no-ACK ' + sendDiag.socketAckOk + '/' + sendDiag.socketAckRejected + '/' + sendDiag.socketNoAck
           + ' · ACK TB/max ' + socketAckAvgMs + '/' + sendDiag.socketAckMsMax + 'ms'
+          + ' (mẫu ' + (sendDiag.sockAckMsSamples || 0) + ' ca ok/rejected)'
+          /* [W137] CHỨNG MINH ĐẾM ĐÃ SỬA: `phân xử lại` = số lần một tin bị phân xử lần 2
+           * (chính là các ca ACK về muộn); `đã chặn ghi` = trong số đó bao nhiêu lần việc GHI SỐ
+           * đã bị chặn. Trước W137 cả hai lần đều ghi ⇒ tổng ACK có thể LỚN HƠN số lệnh phát.
+           * Nghiệm thu: tổng 3 số OK/rejected/no-ACK ≤ số lệnh Socket đã phát. */
+          + (sendDiag.sockLateReclass
+            ? ' · phân xử lại ' + sendDiag.sockLateReclass + ' ca (đã chặn ghi '
+              + (sendDiag.sockLateRebook || 0) + ') — trước W137 các ca này bị đếm 2 lần' : '')
           + ' · buckets <250/250-999/1-2s/2-5s/≥5s '
           + sendDiag.socketAckLt250 + '/' + sendDiag.socketAck250To999 + '/' + sendDiag.socketAck1To2s + '/'
           + sendDiag.socketAck2To5s + '/' + sendDiag.socketAckGte5s
@@ -11064,6 +11234,9 @@
     } else if (kind === 'uncertain') {
       if (!uncertainIds[convId] && !finalFailedIds[convId]) { uncertainIds[convId] = true; summaryCounters.unsure++; }
       noteManualResend(convId); // ⚠ = máy không chắc đã gửi ⇒ vào danh sách gửi tay
+      /* [W137] ⑧ "⚠ KHÔNG RÕ" PHẢI LUÔN VÀO ĐƯỢC DANH SÁCH GỬI TAY — đối soát thật ở
+       * `countUnsureNotListed()` (in trong TỔNG HỢP), không phán đoán tại chỗ. */
+
     } else if (kind === 'skip') {
       if (!skippedLateIds[convId]) { skippedLateIds[convId] = true; summaryCounters.skipLate++; }
     }
@@ -11520,6 +11693,11 @@
     }
     return 'unknown';
   }
+  /* [W137] Đếm ca "snippet không có mốc giờ để đối chiếu" — phải đếm được thì mới chứng minh
+   * được đường ④ đã sửa đúng chỗ. Bọc try vì `verifyStats` có thể chưa khởi tạo ở chỗ gọi sớm. */
+  function markSnipNoClock() {
+    try { verifyStats.snipNoClock = (verifyStats.snipNoClock || 0) + 1; } catch (eSNC) { /* ignore */ }
+  }
   function snippetVerdict(convs, convId, pageId, psid, want, sentAt) {
     if (!Array.isArray(convs) || !convs.length) return 'unknown';
     const w = normalizeMsgText(want);
@@ -11543,10 +11721,24 @@
         || (sn.length >= 12 && w.indexOf(sn) === 0)               // snippet là phần ĐẦU của text (bị cắt)
         || (w.length >= 12 && sn.indexOf(w) === 0);
       if (!textOk) continue;
-      // Tin cuối phải MỚI — nếu không, một tin CÙNG NỘI DUNG gửi hôm trước sẽ bị tính "đã tới".
-      // updated_at dùng đồng hồ SERVER (nhanh hơn máy ~5–40 s) ⇒ trừ skew, cho dư 60 s.
+      /* ═══ [W137] ④ BỎ LỌC THỜI GIAN = CHẤP NHẬN TIN CŨ ⇒ ✅ OAN ═══
+       * Bản cũ: `if (at && !isNaN(t) && t < at + skew - 60000) continue;`
+       *   • `at` rỗng (không có mốc gửi) ⇒ điều kiện LUÔN SAI ⇒ KHÔNG lọc gì;
+       *   • `c.updated_at` không đọc được ⇒ `isNaN(t)` ⇒ cũng KHÔNG lọc gì.
+       * Cả hai trường hợp: một tin CÙNG NỘI DUNG (câu mẫu / câu nhanh) do page gửi từ hôm trước
+       * được tính là "tin này đã tới" ⇒ chốt ✅ oan ⇒ mất tin im lặng, và cổng chống lặp huỷ
+       * một lần bù ĐÚNG.
+       * Nay: KHÔNG có mốc giờ để đối chiếu thì KHÔNG được kết luận 'yes' — trả 'unknown', giữ ⚠
+       * (vào danh sách gửi tay). Cùng một cửa sổ với `historyVerdict` (`histTimeIsThisSend`)
+       * để hai đường không còn lệch nhau 60 s vs 5 s. */
+      if (!at) { markSnipNoClock(); return 'unknown'; }
       const t = msgTimeMs(c.updated_at);
-      if (at && !isNaN(t) && t < at + skew - 60000) continue;
+      if (isNaN(t)) { markSnipNoClock(); return 'unknown'; }
+      // updated_at dùng đồng hồ SERVER (nhanh hơn máy ~5–40 s) ⇒ trừ skew trước khi so.
+      if (!histTimeIsThisSend(t, at + skew)) {
+        try { verifyStats.snipOffWindow = (verifyStats.snipOffWindow || 0) + 1; } catch (eSW) { /* ignore */ }
+        continue;
+      }
       const by = c.last_sent_by && (c.last_sent_by.id || c.last_sent_by.uid);
       if (by && pageId && String(by) !== String(pageId)) continue; // tin cuối do page/người khác gửi
       return 'yes';
@@ -11681,6 +11873,37 @@
     return entry.promise;
   }
 
+  /* ═══ [W137] ③ "CÙNG NỘI DUNG" KHÔNG PHẢI LÀ "TIN NÀY ĐÃ ĐI" — PHẢI KHỬ TRÙNG ═══
+   *
+   * ĐO ĐƯỢC (đọc lại 4 log, mục DÒNG THỜI GIAN): một chat có thể có 2 lần "đã tới nơi" mà
+   * KHÔNG hề gửi lặp — vì nội dung là câu mẫu dùng lại (câu nhanh / kịch bản broadcast). Ví dụ
+   * log 04/12 08:30: `Kim Oanh` và `Huong Nguyen` mỗi chat có ĐÚNG 2 dòng ✅, cách nhau < 2 s,
+   * cùng qua `socket`.
+   *
+   * ĐỌC CODE THÌ THẤY HAI ĐƯỜNG CÓ THỂ "GÁN" MỘT TIN CỦA PAGE CHO MỘT LẦN GỬI KHÁC:
+   *   • `historyVerdict`: `normMsg === want` — nhận MỌI tin của page trùng nội dung, kể cả tin
+   *     do lần gửi TRƯỚC tạo ra (biên thời gian chỉ so với MỐC CỦA LÔ, không so với `sentAt`
+   *     của chính ca: `minTime = max(batchStart-3s, sentAt-5s)`).
+   *   • `snippetVerdict`: biên −60 s ⇒ một tin cùng nội dung gửi trước đó 1 phút vẫn được tính.
+   * Hệ quả: (a) ca ⚠ được lật ✅ bằng tin của người khác/lần trước ⇒ "số thành công thực tế"
+   * không khớp; (b) cổng chống lặp `proveAbsentBeforeBu` thấy "đã có tin" ⇒ HUỶ một lần bù
+   * ĐÚNG ⇒ mất tin im lặng.
+   *
+   * NAY — KHỬ TRÙNG BẰNG CHÍNH MỐC `sentAt`, không bằng phỏng đoán:
+   * tin của page khớp nội dung chỉ được coi là bằng chứng nếu nó KHÔNG THỂ là tin của một lần
+   * gửi khác: (a) không có mốc giờ hợp lệ, hoặc (b) mốc nằm trong [sentAt − 5 s, sentAt + 120 s]
+   * — tức đúng cửa sổ mà tin của CHÍNH lần gửi này phải rơi vào. Tin khớp nội dung nhưng cũ hơn
+   * `sentAt − 5 s` (lần gửi trước) hoặc mới hơn `sentAt + 120 s` (lần gửi SAU trong cùng lượt)
+   * KHÔNG được dùng để chốt ✅ ⇒ trả 'unknown', giữ ⚠ (không gửi lại, không chốt oan).
+   * Không thêm lệnh gửi nào; chỉ làm chặt điều kiện ĐỌC lịch sử. */
+  const HIST_MATCH_BEFORE_MS = 5000;    // tin phải mới hơn sentAt − 5 s (như cũ)
+  const HIST_MATCH_AFTER_MS = 120000;   // và không được mới hơn sentAt + 2 phút (tin của lần gửi SAU)
+  function histTimeIsThisSend(t, atServer) {
+    if (!t || isNaN(t) || !atServer) return true; // không có mốc ⇒ không khử được, giữ nguyên như cũ
+    if (t < atServer - HIST_MATCH_BEFORE_MS) return false;
+    if (t > atServer + HIST_MATCH_AFTER_MS) return false;
+    return true;
+  }
   function historyVerdict(msgs, pageId, want, photo, sentAt) {
     /* [v1.92.25] PHÂN XỬ LỊCH SỬ CHỈ CÒN HAI KẾT LUẬN: yes (bằng chứng dương) và unknown.
      * Đã BỎ hẳn kết luận 'no' ("mốc nước rỗng ⇒ chắc chắn chưa đi") vì nó là PHÁN ĐOÁN chứ
@@ -11697,6 +11920,10 @@
     const atServer = at + skew;
     const batchStart = ((batchStats && batchStats.startedAt) || at) + skew;
     const minTime = Math.max(batchStart - 3000, atServer - 5000);
+    /* [W137] Tin của page khớp nội dung nhưng RƠI NGOÀI cửa sổ của chính lần gửi này
+     * (xem `histTimeIsThisSend`) ⇒ ghi nhớ để lần đọc sau PHÂN XỬ ĐƯỢC thay vì lặng lẽ
+     * 'unknown' mãi. Chỉ đếm, không đổi kết luận. */
+    let offWindow = null;
     for (let i = 0; i < msgs.length; i++) {
       const m = msgs[i];
       if (!m || m.is_removed) continue;
@@ -11717,12 +11944,21 @@
         // [v1.92.27] KHỚP CHẶT: khớp ĐÚNG (sau chuẩn hoá) luôn là bằng chứng; khớp kiểu "chứa"
         // chỉ nhận khi chuỗi ta gửi đủ dài (≥ 20 ký tự). Nếu không, một tin NGẮN ("Dạ", "Ok")
         // sẽ khớp bừa với tin khác của page ⇒ chốt ✅ oan ⇒ mất tin im lặng.
-        if (normMsg && (normMsg === want || (want.length >= 20 && normMsg.indexOf(want) > -1))) return 'yes';
+        if (normMsg && (normMsg === want || (want.length >= 20 && normMsg.indexOf(want) > -1))) {
+          if (!histTimeIsThisSend(t, atServer)) { offWindow = offWindow || { t: t }; continue; }
+          return 'yes';
+        }
       } else if (hasAtt && attachmentMatches(m, photo)) {
+        if (!histTimeIsThisSend(t, atServer)) { offWindow = offWindow || { t: t }; continue; }
         return 'yes';
       }
     }
     // Không khớp được tin nào ⇒ 'unknown' (KHÔNG kết luận "chưa đi" — xem chú thích đầu hàm).
+    if (offWindow) {
+      /* [W137] ③ ĐÂY LÀ CA "TRÙNG NỘI DUNG NHƯNG KHÔNG PHẢI TIN NÀY": ghi số để dòng 🔎 nói
+       * được sự thật. KHÔNG trả 'yes' (bản trước trả 'yes' ⇒ chốt ✅ oan hoặc huỷ lần bù đúng). */
+      verifyStats.histOffWindow = (verifyStats.histOffWindow || 0) + 1;
+    }
     return 'unknown';
   }
 
@@ -12707,6 +12943,18 @@
       fbDeadList.length = 0; fbDeadIds.clear(); // [W136] sổ ca FB báo không nhận của lượt cũ
       try { fbRejectedIds.clear(); } catch (eFbr) { /* ignore */ }
       fbRejectStats.blockedBu = 0;
+      /* ═══ [W137] ⑤ `rejectedTotal` CHƯA BAO GIỜ ĐƯỢC RESET — ĐÃ ĐO ĐƯỢC ═══
+       * ĐO TRÊN ĐÚNG 2 FILE LOG NGƯỜI DÙNG GỬI:
+       *   • lô 17 189 chat (08:22) ⇒ dòng 🛟 in các ca FB từ chối của chính lô đó;
+       *   • lô 1 467 chat (08:30, lượt SAU trong cùng phiên) ⇒ in **7 263 ca**, trong khi
+       *     `📡 ACK OK/rejected/no-ACK 196/1 261/0` và lô chỉ có 1 467 chat.
+       *     7 263 là SỐ TÍCH LUỸ, không phải số của lô ⇒ đọc lên hoàn toàn vô nghĩa.
+       * Gốc: khối reset chỉ xoá `fbRejectedIds` và `blockedBu`; `rejectedTotal` (cộng trong
+       * `noteFbRejected`, dòng ~10 220) không nằm trong danh sách ⇒ cộng dồn qua mọi lượt.
+       * Cùng bệnh đã sửa cho `extTry1545.tried` ở v1.92.49 nhưng bỏ sót đúng biến này.
+       * NAY: reset đủ cả 3 biến của `fbRejectStats`. */
+      fbRejectStats.rejectedTotal = 0;
+      fbRejectStats.noteDup = 0;
       /* [v1.92.66] PHẢI xoá cả hai chỉ mục — nếu không, lần note lại CÙNG chat ở lượt sau sẽ bị
        * `manualResendIds.has()` chặn (bỏ sót chat cần gửi tay) hoặc `dropManualResend()` xoá
        * nhầm vị trí. Đây là bẫy im lặng: chỉ lộ ra khi chạy 2 lượt liên tiếp trên cùng máy. */
@@ -12723,6 +12971,20 @@
      * mất tác dụng đúng lúc cần nhất. `closed`/`closedWhy` GIỮ NGUYÊN (như chú thích 1.92.49). */
     extTry1545.tried = 0; extTry1545.saved = 0; extTry1545.streak = 0; extTry1545.unknown = 0;
     extTry1545.sinceProbe = 0;
+    /* [W137] ⑦ NGÂN SÁCH DÒ EXT ĐƯỢC ĐO LẠI TỪ ĐẦU MỖI LƯỢT.
+     * Lý do: `closed` được giữ qua lượt (đúng ý "Ext đã bị chặn thì không phải dò lại"), nhưng
+     * `sinceProbe` lại bị reset 0 và KHÔNG có chỗ nào tăng nó ⇒ cửa dò-lại không bao giờ mở ⇒ một
+     * lần đóng là đóng MÃI MÃI. ĐO ĐƯỢC trên log 04/12: lô 1 467 chat có 1 270 ca ⚠ vì câu
+     * "Extension chưa được thử (ngân sách dò đang đóng)" trong khi Ext vẫn gửi được 2 tin.
+     * Nay: lượt mới = phép đo mới (Ext bị chặn là trạng thái TẠM THỜI, không phải thuộc tính của
+     * chat). Vẫn giữ `closedWhy` + in lại lý do cũ để không mất dấu vết. */
+    if (extTry1545.closed) {
+      const why0 = extTry1545.closedWhy || '?';
+      extTry1545.closed = false;
+      extTry1545.skippedClosed = 0;
+      try { logLine('🔓 Ngân sách dò Extension MỞ LẠI cho lượt này (lượt trước đã đóng: ' + why0
+        + ') — sẽ tự đóng lại trong lượt nếu Ext tiếp tục bị chặn.'); } catch (eRe) { /* ignore */ }
+    }
     /* [v1.92.50] `photoUpStats` LÀ SỐ TÍCH LUỸ GIỮA CÁC LƯỢT — ĐÃ KIỂM CHỨNG, ĐO RA SAI.
      * Lô 2 413 chat (11:30) in "📷 12 362 ca · TB 1 312 ms · max 9 480 ms · lỗi 0";
      * lô 9 242 chat (11:34) in ĐÚNG Y NGUYÊN 12 362 / 1 312 / 9 480 / 0. Hai lô khác số chat,
