@@ -52,6 +52,16 @@ Gỡ: tắt bản unpacked, bật lại bản store.
 | 24 | content script: message lúc port chết chỉ xếp hàng, không ném lỗi | harness: gốc 2 connect + 1 uncaught → vá 1 connect + 0 uncaught |
 
 Chi tiết + harness kiểm chứng: `patches/CHAN-DOAN-EXTENSION-CONTEXT.md`.
+### Kiểm chứng tự động (trong repo)
+
+```bash
+node patches/tests/run-all.js     # 13 kiểm tra hành vi: ctxFromHtml 7→2 vòng IPC,
+                                  # parseFbRes không tệ hơn gốc, content script 0 uncaught, cú pháp 4 file
+python3 patches/audit-current.py  # kiểm ngữ nghĩa: mẫu có hại = 0, fallback còn nguyên
+```
+
+Đánh giá tổng thể bản vá (kể cả các điểm yếu chưa xử lý): `patches/DANH-GIA-BAN-VA.md`.
+
 
 
 ### Cái gì **vẫn** có thể lag (không sửa được trong khuôn khổ extension)
