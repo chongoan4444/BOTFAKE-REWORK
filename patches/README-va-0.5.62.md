@@ -8,82 +8,118 @@ không đổi tên message, không thêm quyền, không sửa `manifest` ngoài
 
 ```bash
 python3 patches/patch-0.5.62.py          # tạo ./0.5.62_0-fixed từ ./0.5.62_0
+bash    patches/verify-patched.sh        # node --check + vm.Script + 16 dấu hiệu vá
 ```
 
-Script in ra từng mục vá, chạy `node --check` để chắc cú pháp không hỏng, và **bỏ qua**
-(ghi `KHÔNG khớp`) mục nào không tìm thấy chuỗi gốc — nên nếu Facebook/Pancake đổi build,
-bạn sẽ thấy rõ mục nào không áp được chứ không bị vá nửa vời.
+Script in ra từng mục vá, chạy `node --check`, và **bỏ qua** (ghi `KHÔNG khớp`) mục nào không
+tìm thấy chuỗi gốc — nếu Facebook/Pancake đổi build, bạn thấy rõ mục nào không áp được chứ
+không bị vá nửa vời.
 
 Cài:
 
 1. `chrome://extensions` → bật **Developer mode** → **Load unpacked** → chọn `0.5.62_0-fixed`.
-2. **Tắt bản 0.5.62 trên Chrome Web Store** (nếu không, 2 bản cùng nối port `pancake_tab`
-   của app → tranh nhau trả lời, và bản store tự update đè hành vi).
+2. **Tắt bản 0.5.62 trên Chrome Web Store** (2 bản cùng nối port `pancake_tab` của app ⇒ tranh nhau).
 3. Bản vá đã bỏ `update_url` nên Chrome **không** kéo bản gốc về đè.
-   (Thư mục `_metadata/` giữ nguyên, Chrome bỏ qua khi load unpacked.)
 
 Gỡ: tắt bản unpacked, bật lại bản store.
 
-## Đã vá gì (12 mục, đều ≤ 1 dòng ngữ nghĩa)
+---
+
+## A. Chống LAG / "gửi mãi mới đi" / "phải gỡ cài lại" (mục 13–18)
+
+Đây là phần trả lời câu "đã tối ưu được chưa". Tất cả đều **đọc từ source**, không đoán:
+
+| # | Bản gốc làm gì | Vì sao gây lag / treo | Đã sửa |
+|---|---|---|---|
+| 13 | `runStringFunction()`: khi `chrome.runtime.sendMessage` lỗi (offscreen vừa bị đóng / SW vừa khởi động lại), nhánh `.catch` gọi `removeListener(_listener)` — biến **không tồn tại** ⇒ ném ReferenceError **bên trong `.catch`** ⇒ promise **không bao giờ settle** | Mọi `ctxFromHtml` cần `MRequestConfig`/`SiteData`/`ServerNonce` đều đi qua đây. Treo = **bấm gửi không có phản hồi, không có lỗi, không timeout**, đúng kiểu "phải gỡ extension cài lại". Ngoài ra mỗi lần gọi tạo 1 listener + 1 vòng sendMessage riêng ⇒ spam offscreen | Không còn ReferenceError; **timeout 3 s**; gộp lời gọi trùng (cùng code+arg) còn **1** lần gửi. Đã test: 3 lời gọi song song ⇒ 1 sendMessage, treo ⇒ reject sau 3.0 s, listener dọn sạch |
+| 14 | `Z()`: đếm request **tích luỹ suốt vòng đời SW**; cứ **11 request là reset + `Fs()`** | `Fs()` = tải **HTML đầy đủ `https://facebook.com`** + parse lại ctx. Nghĩa là cứ ~11 request là 1 cú "khựng" giữa lúc đang gửi tin ⇒ chậm, dễ 429, dễ báo đỏ | Chỉ đếm, **không kích `Fs()`** trong luồng gửi |
+| 15 | `Fs()`: tải HTML đầy đủ `facebook.com`, có khi cả `m.facebook.com`, để "dò kết nối" | 1 trang Facebook vài trăm KB + parse regex trên chuỗi lớn, chạy ngay trong service worker đang gửi tin | Chỉ cập nhật trạng thái nhẹ, **không tải trang** |
+| 16 | `no()`: gọi `js()` + `Fs()` + `ks()` mỗi lần `onInstalled` **và** `onStartup` | Vừa mở Chrome / vừa cài lại là tải HTML Facebook ngay ⇒ 10–20 s đầu rất ì | Bỏ `Fs()` ở 2 chỗ này |
+| 17 | `onInstalled` + `onStartup`: `Bs()` xoá **toàn bộ** dynamic rule rồi add lại `Zc` | Ghi lại rule mỗi lần cập nhật/bật-tắt ext ⇒ mất rule Referer trong lúc đang gửi | Chỉ reload khi `reason === "install"` |
+| 18 | `getGlobalIdFromInbox(e)`: `(e || !ready) && preloadDocIds(...)` — với `e=!0` (nhánh retry) là **luôn** tải lại HTML inbox + bundle FB | Mỗi lần retry/đổi profile = thêm 1 lượt tải nặng ⇒ lô gửi càng lỗi càng chậm | Chỉ preload khi **thiếu doc_id** thật |
+
+### Cái gì **vẫn** có thể lag (không sửa được trong khuôn khổ extension)
+
+1. **Không có hàng đợi gửi cho inbox.** Extension nhận `REPLY_INBOX_PHOTO` và bắn ngay; app Pancake
+   tự xếp làn. Mục 12 chỉ giãn nhịp cho **bình luận** (0.6–1.8 s). Muốn xếp hàng cho inbox phải
+   sửa cấu trúc SW + có thể lệch thứ tự tin ⇒ ngoài phạm vi "vá nhỏ".
+2. **Mỗi lần gửi vẫn đổi profile Facebook** (`startCheck(..., true)`) — đây là thiết kế của app.
+   Mục 4 chỉ thêm 1 lần retry + cảnh báo rõ. Đổi profile = 1–2 request HTML `facebook.com`
+   ⇒ mỗi tin vẫn tốn ~1–2 s. Đây là nguồn lag **lớn nhất còn lại**, thuộc về Pancake.
+3. **`timeoutKey` 35 s**: tin nhắn inbox có hạn 35 s (`ro()`), hết hạn trả `execute task timeout`
+   ⇒ app hiện đỏ. Không tăng được vì app đã hẹn giờ ở phía nó.
+4. **MV3 service worker không có `chrome.alarms`** — chỉ dựa vào port + offscreen keepAlive 20 s.
+   Thêm alarms là thêm quyền/bản chất mới ⇒ không làm.
+5. **Doc_id "cào" từ bundle Facebook** (cache 5 h) — bản chất dễ vỡ; mục 9/10/11 chỉ làm nó
+   **báo lỗi rõ và thử lại 1 lần**, không thể làm nó hết vỡ.
+6. Lỗi **bị động từ Facebook**: HAR trong repo có 86+ response
+   `error 1545041 "Người này hiện không có mặt"`; tin nhắn chỉ có retry cho `1545012` (qua socket),
+   `1545041` rơi vào `cannotRetry`. Đây là hành vi của FB/thiết kế app, không phải bug vá được.
+
+### "Thỉnh thoảng phải gỡ đi cài lại" — nguyên nhân & cách tránh
+
+| Nghi phạm | Đã vá? | Ghi chú |
+|---|---|---|
+| Promise `runStringFunction` treo vĩnh viễn (mục 13) | ✅ | Trước đây chỉ còn cách tắt/bật ext |
+| Rule `declarativeNetRequest` bị ghi đè chéo / trùng id (mục 1) | ✅ | Rule rác tích tụ dần qua các lần gửi |
+| doc_id cache 5 h + `post:feedback_id` cache vĩnh viễn (mục 5/9) | ✅ | Hết hạn/không bóc được ⇒ lỗi rõ, tự tải lại |
+| Bản Web Store tự cập nhật đè bản đang dùng | ✅ | Đã bỏ `update_url` ở bản vá |
+
+Nếu vẫn thấy "ì" mà **không cần gỡ cài**, làm theo thứ tự:
+
+1. **F5 trang Pancake** (nạp lại content script + port).
+2. `chrome://extensions` → card extension → **Reload** (nút ↻) — tương đương gỡ/cài nhưng 2 giây.
+3. Nếu vẫn lỗi: mở **service worker → Inspect → Application → Storage**, xoá 3 key
+   `GraphQLDocId_docIdsMap`, `fb_ui_version`, `routing_app_config` rồi Reload ext
+   (xoá cache doc_id/ui-version là thứ "gỡ cài lại" vẫn làm giúp, nhưng nhanh hơn nhiều).
+
+---
+
+## B. Vá lỗi gửi bình luận (mục 1–12)
 
 | # | Vá | Vì sao (khớp hiện tượng "trượt một số bình luận") |
 |---|---|---|
-| 1 | `hs()` (rule Referer): **1 rule / (header+URL)**, `id` = hash(FNV-1a) của `header|url` trong `[1000, 2^31)` | Bản gốc xoá rule theo *header* (bất kể URL) và cấp `id = rules.length+1` ⇒ 2 request song song **trùng id** (`updateDynamicRules` lỗi, bị `catch` nuốt) và **xoá rule của URL khác** ⇒ FB nhận request thiếu/sai Referer |
-| 2 | `Ec()`: không đặt `Referer: ""` khi không có referer | Rule Referer rỗng làm FB coi request là lạ |
-| 3 | `Te.send()`: `catch{}` → **log + trả `message`** | Bản gốc nuốt 100% lỗi comment. App chỉ nhận `SEND_COMMENT_FAILURE` rỗng nên không hiện được lý do. **Không tự retry** (tránh gửi trùng) |
-| 4 | `startCheck(r=true)`: switch profile **retry 1 lần sau 2 s**, vẫn lỗi thì chạy `t()` như cũ | Chống ca "switch profile fail thoáng qua" ⇒ comment gửi bằng profile cá nhân ⇒ FB từ chối im lặng. Không đổi hành vi khi thành công |
-| 5 | `post:feedback_id:<id>` có **TTL 6 h** + ném lỗi rõ khi không bóc được | Bản gốc cache **vĩnh viễn**; post đổi/bị xoá ⇒ feedback_id cũ ⇒ mutation lỗi, bị nuốt |
-| 6 | `getPostHtml()`: ném `POST_HTML_LOGIN_OR_CHECKPOINT` khi status 401/403/429, URL `login|checkpoint`, hoặc đúng câu "Bạn tạm thời bị chặn" | Trang login/checkpoint trả HTTP 200 ⇒ bản gốc coi là HTML post ⇒ chết ở khâu tìm doc_id, không lý do |
-| 7-8 | `SEND_COMMENT_FAILURE` mang `message` (cả nhánh `b.message` lẫn nhánh `catch`) | App đã đọc `f.data.message` (`executeByExtOnce`) ⇒ nay UI app hiện được lý do thật. Bỏ `g?g():` để không gọi 2 lần |
-| 9 | Thiếu `doc_id` sau `loadCommentDocs` ⇒ **thử tải lại 1 lần** (`get_SEND_COMMENT_DOC_NAME` + `loadCommentDocs`) | Doc_id cào từ bundle FB, cache 5 h; gặp 429/500 thì `ajaxWithoutException` trả `""` im lặng ⇒ bản gốc bỏ luôn comment đó |
-| 10 | Guard `if(!O.has(xt)) return {success:false, message:"MISSING_DOC_ID:…"}` trước mutation | Thay vì `throw "Missing doc_id …"` → reject → FAILURE rỗng |
-| 11 | Đọc `errors[]` / node thiếu của `comment_create` ⇒ trả `message` + `code` | Bản gốc `c.data.comment_create…` ném **TypeError** rồi bị `catch{}` nuốt; nay biết FB nói gì (rate limit, không có quyền, comment bị chặn…) |
-| 12 | Giãn nhịp **0.6–1.8 s** trước mỗi lần gửi bình luận | Bản gốc không có hàng đợi/limit cho comment (`wa` lock chỉ dùng cho crawl) ⇒ bắn lô ⇒ FB 429, trượt lác đác |
+| 1 | `hs()` (rule Referer): **1 rule / (header+URL)**, `id` = hash FNV-1a của `header|url` | Bản gốc xoá rule theo *header* (bất kể URL), cấp `id = rules.length+1` ⇒ 2 request song song **trùng id** (lỗi bị `catch` nuốt) và **xoá rule của URL khác** ⇒ FB nhận request sai/thiếu Referer |
+| 2 | `Ec()`: không đặt `Referer: ""` | Rule Referer rỗng làm FB coi request là lạ |
+| 3 | `Te.send()`: `catch{}` → **log + trả `message`** | Bản gốc nuốt 100% lỗi comment; app chỉ nhận FAILURE rỗng. **Không tự retry** (tránh gửi trùng) |
+| 4 | `startCheck(r=true)`: switch profile **retry 1 lần sau 2 s** + cảnh báo rõ | Ca switch profile fail thoáng qua ⇒ comment đi bằng profile cá nhân ⇒ FB từ chối im lặng |
+| 5 | `post:feedback_id` **TTL 6 h** + lỗi rõ | Bản gốc cache vĩnh viễn; post đổi/bị xoá ⇒ mutation lỗi, bị nuốt |
+| 6 | `getPostHtml()`: ném `POST_HTML_LOGIN_OR_CHECKPOINT` khi 401/403/429, URL login/checkpoint, hoặc câu "Bạn tạm thời bị chặn" | Trang login trả HTTP 200 ⇒ bản gốc coi là HTML post ⇒ chết ở khâu tìm doc_id |
+| 7-8 | `SEND_COMMENT_FAILURE` mang `message` (cả 2 nhánh) | App đã đọc `data.message` ⇒ nay hiện được lý do thật. Bản gốc `g?g():...` ⇒ SWITCH xong rồi **im lặng** |
+| 9 | Thiếu `doc_id` ⇒ **tải lại 1 lần** | doc_id cào từ bundle FB; gặp 429/500 thì `ajaxWithoutException` trả `""` im lặng ⇒ bỏ luôn comment |
+| 10-11 | Guard `MISSING_DOC_ID` + đọc `errors[]`/`COMMENT_CREATE_NODE_MISSING` | Bản gốc truy cập `c.data.comment_create…` ⇒ **TypeError** bị `catch{}` nuốt; nay biết FB nói gì |
+| 12 | Giãn nhịp **0.6–1.8 s** trước mỗi comment | Bản gốc không có limit cho comment (`wa` lock chỉ dùng cho crawl) ⇒ 429 khi bắn lô |
 
-Kết quả build hiện tại: **12/12 mục áp được**, `node --check` OK, `412,772 → 414,382` bytes.
+## Cố ý KHÔNG làm (ngoài khuôn khổ extension)
 
-## Cố ý KHÔNG làm (nằm ngoài khuôn khổ extension)
-
-Đây là những thứ **phải sửa ở phía app Pancake / phải chấp nhận**, không nên tự chế trong extension:
-
-1. **`client_mutation_id: "10"` cố định** — giá trị này app Pancake gửi sang cho extension
-   (`executeByExtOnce` → `SEND_COMMENT`), và chính app cũng dùng hằng số (`edit` = `"4"`,
-   `privateReply` = `"1"`). Đổi nó là **đổi hợp đồng với app**, và ta không có HAR nào cho thấy
-   FB thực sự khử trùng theo trường này (các HAR comment trong repo không chứa
-   `client_mutation_id`). ⇒ **không sửa** cho tới khi có bằng chứng.
-2. **`reply_comment_parent_fbid = btoa("comment:" + conversationId)`** — dùng id hội thoại Pancake
-   thay vì id bình luận FB. Sửa đúng cần biết app gửi `conversationId` gì trong từng ca
-   (1 HAR "gửi được" + 1 HAR "không gửi được"). Đoán sai sẽ làm **hỏng cả ca đang chạy được**.
-3. **Bỏ hẳn switch-profile khỏi đường gửi comment** — app thiết kế để gửi bằng profile page
-   (`startCheck(..., true, true)`), bỏ đi là đổi hành vi sản phẩm. Bản vá chỉ thêm 1 lần retry.
-4. **Hàng đợi toàn cục cho comment (1–2 đồng thời/page)** — cần sửa cấu trúc SW; bản vá chỉ
-   giãn nhịp 0.6–1.8 s ở mục 12.
-5. **`restoreOriginProfile()` sau khi gửi comment** — bản gốc không làm; thêm vào sẽ đổi trạng thái
-   profile Facebook của người dùng giữa các luồng khác (app tự quản). Chỉ luồng routing-app /
-   invite-like-page mới restore.
-6. **`scripts/worker.js` bị thiếu trong bản dump này** (`pancext.html` trỏ tới nó) — không tự viết
-   thay file của Pancake. Nó chỉ ảnh hưởng page `pancext.html`, **không** ảnh hưởng luồng comment
-   trong service worker.
-7. **Ký số / `verified_contents.json`** — load unpacked bỏ qua chữ ký, không đụng.
-8. **Không đổi `version` trong manifest**, để app Pancake (`CHECK_EXTENSION_VERSION`, `extVersion 269`)
-   vẫn nhận diện bình thường.
+1. **`client_mutation_id: "10"` cố định** — giá trị app Pancake truyền sang; không HAR nào trong
+   repo chứng minh FB khử trùng theo trường này ⇒ sửa là đổi hợp đồng dựa trên phỏng đoán.
+2. **`reply_comment_parent_fbid = btoa("comment:" + conversationId)`** — cần 1 HAR "gửi được" +
+   1 HAR "không gửi được" của tab Bình luận mới dám sửa; đoán sai sẽ hỏng cả ca đang chạy tốt.
+3. **Bỏ hẳn switch-profile khỏi đường gửi** — thiết kế của app.
+4. **Hàng đợi toàn cục cho inbox**, **`chrome.alarms`**, **`restoreOriginProfile()` sau comment** —
+   đổi kiến trúc/quyền, không phải "vá nhỏ".
+5. **`scripts/worker.js` bị thiếu trong bản dump** (`pancext.html` trỏ tới nó) — không tự viết
+   thay file của Pancake; nó không ảnh hưởng luồng comment/inbox trong service worker.
+6. **Không ký lại CRX, không đổi `version`** — để app vẫn nhận diện (`extVersion 269`).
 
 ## Cách kiểm chứng sau khi cài
 
-1. `chrome://extensions` → card extension → **service worker** → *Inspect* (mở console của SW).
-2. Vào app Pancake, gửi 10–20 bình luận (cả ca bình thường lẫn ca hay trượt).
-3. Đọc console SW:
-   - `[SEND_COMMENT] FAIL postId=… commentId=… convId=… <lý do>` ⇒ nay **đã có lý do**.
-     - lý do chứa `MISSING_DOC_ID`/`POST_HTML_LOGIN_OR_CHECKPOINT` ⇒ đúng nhóm 6/9/10.
-     - lý do là `errors[0].description` của FB ⇒ đúng nhóm 11 (quyền/rate limit/comment bị chặn).
-   - không còn `UPDATE DYNAMIC RULE ERROR` khi bắn song song ⇒ mục 1 chạy đúng.
-4. Trong app: message lỗi bình luận nay có nội dung thay vì rỗng (mục 7/8).
-5. Nếu vẫn trượt: **giữ nguyên log SW + 1 HAR của tab Bình luận** rồi đối chiếu mục 2/3 ở trên —
-   lúc đó mới đủ dữ liệu để quyết định có nên sửa `client_mutation_id` / `parent_fbid` hay không.
+1. `chrome://extensions` → card extension → **service worker** → *Inspect*.
+2. Dùng app bình thường 5–10 phút, gửi cả inbox lẫn bình luận.
+3. Xem console SW:
+   - Không còn `UPDATE DYNAMIC RULE ERROR`, không còn chuỗi `UPDATE DYNAMIC RULES FOR URL …`
+     dày đặc (mục 1–2).
+   - Comment lỗi nay có lý do: `[SEND_COMMENT] FAIL … MISSING_DOC_ID` / `POST_HTML_LOGIN_OR_CHECKPOINT`
+     / `errors[0].description` của FB (mục 3, 6, 11).
+   - Không còn khoảng "đứng im" khi gửi (mục 14–18) — so sánh bằng số dòng
+     `Time remain send inbox:` trong log cũ (`console-1796119063831.log` có 224 dòng, tức 224 lần
+     suýt hết hạn 35 s).
+4. Nếu vẫn trượt: giữ log SW + 1 HAR tab Bình luận — lúc đó mới đủ dữ liệu để xét mục C.1/C.2.
 
 ## Rủi ro / lưu ý
 
-- Vá trên **bản minify đã build**; nếu Pancake ra bản mới (`0.5.63+`), script sẽ báo `KHÔNG khớp`
-  ở các mục có code đổi ⇒ **đừng cài** bản nửa vá nửa không, hãy cập nhật script theo build mới.
-- Vá xong vẫn là code của Pancake: mọi khiếu nại vận hành nên kèm log để họ sửa gốc.
+- Vá trên **bản minify đã build**. Pancake ra `0.5.63+` thì script sẽ báo `KHÔNG khớp` ở mục đổi code
+  ⇒ **đừng cài** bản nửa vá nửa không; cập nhật script theo build mới.
+- Vá xong vẫn là code của Pancake: khiếu nại vận hành nên kèm log để họ sửa gốc.
 - Đừng chạy bản vá **cùng lúc** với bản store trong cùng profile Chrome.

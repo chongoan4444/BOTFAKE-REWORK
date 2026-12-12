@@ -110,6 +110,56 @@ PATCHES.append((
     r'''case"SEND_COMMENT":{await Z();const _=g=>{''',
     r'''case"SEND_COMMENT":{await Z();await new Promise(_r=>setTimeout(_r,600+Math.floor(Math.random()*1200)));const _=g=>{'''))
 
+# 13) runStringFunction: (a) bản gốc ném ReferenceError `_listener` NGAY TRONG .catch ⇒ promise
+#     TREO VĨNH VIỄN khi sendMessage lỗi (offscreen vừa bị đóng/khởi động lại) — đúng kiểu "bấm gửi
+#     mãi không đi, phải gỡ cài lại"; (b) thêm timeout 3 s; (c) gộp lời gọi trùng cùng code+arg
+#     (bản gốc tạo 1 listener + 1 vòng sendMessage cho MỖI lần gọi ⇒ spam offscreen khi parse
+#     nhiều trang liền nhau).
+PATCHES.append((
+    "13. runStringFunction: hết treo vĩnh viễn + timeout 3s + gộp lời gọi trùng",
+    r'''async runStringFunction(e,t){await Zi("offscreen.html");const a=++se._taskIdCounter;return new Promise(function(r,s){chrome.runtime.onMessage.addListener(function o(c){c.command=="runStringFunction"&&c.taskId==a&&(chrome.runtime.onMessage.removeListener(o),c.success?r(c.response):s())});const i={command:"runStringFunction",taskId:a,code:e,argNames:t};chrome.runtime.sendMessage({target:"offscreen_tab",message:i}).catch(o=>{chrome.runtime.onMessage.removeListener(_listener),s(o)})})}''',
+    "async runStringFunction(e,t){await Zi(\"offscreen.html\");const _m=self.__rsfMap||(self.__rsfMap=new Map),_rk=e+\"|\"+JSON.stringify(t||[]);if(_m.has(_rk))return _m.get(_rk);const _p=se.prototype.__rsfRun.call(this,e,t);_m.set(_rk,_p);_p.then(()=>_m.delete(_rk),()=>_m.delete(_rk));return _p}async __rsfRun(e,t){const a=++se._taskIdCounter;return new Promise(function(r,s){let _d=!1;const _done=f=>{if(_d)return;_d=!0;clearTimeout(_to);try{chrome.runtime.onMessage.removeListener(o)}catch(_x){}f()};function o(c){c.command===\"runStringFunction\"&&c.taskId==a&&_done(()=>c.success?r(c.response):s())}const _to=setTimeout(()=>_done(()=>s(new Error(\"RUN_STRING_TIMEOUT\"))),3e3);chrome.runtime.onMessage.addListener(o);const i={command:\"runStringFunction\",taskId:a,code:e,argNames:t};try{chrome.runtime.sendMessage({target:\"offscreen_tab\",message:i}).catch(_e=>_done(()=>s(_e)))}catch(_e){_done(()=>s(_e))}})}",
+))
+
+
+
+
+
+# ═══════════════ NHÓM CHỐNG LAG (đọc thẳng từ source, không đoán) ═══════════════
+
+# 14) Z(): bản gốc đếm request tích luỹ suốt vòng đời SW; cứ 11 request là reset + Fs() ⇒ mở HTML
+#     ĐẦY ĐỦ facebook.com NGAY GIỮA lúc đang gửi tin ⇒ đúng cú "lag rồi báo đỏ" định kỳ.
+PATCHES.append((
+    "14. Z(): bỏ Fs() giữa luồng gửi (hết lag định kỳ)",
+    r'''Z=async()=>{let n=await q.getItem("requestCount")||0;n>10?(await q.setItem("requestCount",0),await Fs()):await q.setItem("requestCount",++n)}''',
+    r'''Z=async()=>{try{const n=await q.getItem("requestCount")||0;await q.setItem("requestCount",n>1e4?1:n+1)}catch(_e){}}'''))
+
+# 15) Fs(): bản gốc tải HTML đầy đủ facebook.com (+ m.facebook.com) để "dò kết nối", rồi parse lại
+#     ctx. Nay chỉ cập nhật trạng thái nhẹ — không tải trang nặng.
+PATCHES.append((
+    "15. Fs(): không tải HTML facebook.com nữa",
+    r'''Fs=async()=>{async function n(t){return await k(`https://${t}`,{headers:{"Sec-Fetch-Dest":"document","Sec-Fetch-Mode":"navigate","Sec-Fetch-Site":"same-origin"}})}let e=await so();for(let t of Object.keys(e)){let a=await n(t);!a&&t==="m.facebook.com"&&(a=await n("facebook.com")),a?(t==="www.facebook.com"&&it.ctxFromHtml(a),e[t]=!0,await In(e)):(e[t]=!1,await In(e))}}''',
+    r'''Fs=async()=>{try{const e=await so();let ch=!1;for(let t of Object.keys(e))(e[t]===null||e[t]===void 0)&&(e[t]=!0,ch=!0);ch&&await In(e)}catch(_e){}}'''))
+
+# 16) no(): vừa cài / vừa mở Chrome KHÔNG tải HTML facebook nữa (bản gốc js()+Fs()+ks()).
+PATCHES.append((
+    "16. no(): bỏ Fs() lúc onInstalled/onStartup",
+    r'''no=async()=>{await q.setItem("requestCount",0),await Fs(),await ks(self.pancGlobalWorker)}''',
+    r'''no=async()=>{try{await q.setItem("requestCount",0),await ks(self.pancGlobalWorker)}catch(_e){}}'''))
+
+# 17) onInstalled/onStartup: không reload TOÀN BỘ rule tĩnh Zc mỗi lần; chỉ khi cài mới.
+PATCHES.append((
+    "17. onInstalled: chỉ reload rule Zc khi cài mới",
+    r'''chrome.runtime.onInstalled.addListener(function(n){js(),no(),Bs()});chrome.runtime.onStartup.addListener(function(){js(),no(),Bs()});''',
+    r'''chrome.runtime.onInstalled.addListener(function(n){js(),no();if(n&&n.reason==="install"){try{Promise.resolve(Bs()).catch(()=>{})}catch(_e){}}});chrome.runtime.onStartup.addListener(function(){js(),no()});'''))
+
+# 18) getGlobalIdFromInbox: bản gốc preload doc_id (tải HTML inbox + bundle FB) mỗi lần retry
+#     `e=!0` — tức MỖI lần đổi profile trong lô gửi. Nay chỉ tải khi THIẾU doc_id.
+PATCHES.append((
+    "18. getGlobalIdFromInbox: chỉ preload khi thiếu doc_id",
+    r'''if((e||!O.isFeatureReady("inbox"))&&await ee.preloadDocIds({pageId:this.pageId,isBusiness:this.isBusiness})''',
+    r'''if((!O.isFeatureReady("inbox")||!O.get(Jt))&&await ee.preloadDocIds({pageId:this.pageId,isBusiness:this.isBusiness})'''))
+
 
 def main():
     ap = argparse.ArgumentParser()

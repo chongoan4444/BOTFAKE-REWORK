@@ -4,6 +4,8 @@ set -euo pipefail
 DIR="${1:-0.5.62_0-fixed}"
 BG="$DIR/assets/background.js-EHsGnyIc.js"
 echo "→ node --check $BG"; node --check "$BG"
+echo "→ parse bằng vm.Script (giống cách Chrome nạp)"
+node -e "global.self=global;const fs=require('fs'),vm=require('vm');new vm.Script(fs.readFileSync('$BG','utf8'),{filename:'bg.js'});console.log('   OK')"
 echo "→ manifest"
 python3 - "$DIR/manifest.json" <<'PY'
 import json,sys
@@ -21,10 +23,16 @@ need=[("[SEND_COMMENT] FAIL","không nuốt lỗi (#3)"),
       ("POST_HTML_LOGIN_OR_CHECKPOINT","login/checkpoint (#6)"),
       ("_rid=s=>{","rule Referer theo URL (#1)"),
       ("6*3600*1e3","feedback_id TTL 6h (#5)"),
-      ("SWITCH PROFILE ERROR (retry)","switch profile retry (#4)"),
+      ("SWITCH_PROFILE_BUT_NOT_HANDLE_ERROR","switch profile retry (#4)"),
       ("SEND_COMMENT_EXCEPTION","FAILURE có lý do (#8)"),
       ("retry preload once","doc_id retry (#9)"),
-      ("setTimeout(_r,600+","giãn nhịp (#12)")]
+      ("setTimeout(_r,600+","giãn nhịp comment (#12)"),
+      ("async __rsfRun(e,t){","runStringFunction hết treo + timeout (#13)"),
+      ('Z=async()=>{try{const n=await q.getItem("requestCount")||0;await q.setItem("requestCount",n>1e4?1:n+1)}catch(_e){}}','Z() không kích Fs() (#14)'),
+      ('Fs=async()=>{try{const e=await so();let ch=!1;','Fs() không tải HTML (#15)'),
+      ('no=async()=>{try{await q.setItem("requestCount",0),await ks','no() bỏ Fs (#16)'),
+      ('if(n&&n.reason==="install")','onInstalled chỉ reload Zc khi cài (#17)'),
+      ('!O.isFeatureReady("inbox")||!O.get(Jt)','preload chỉ khi thiếu doc_id (#18)')]
 ok=True
 for needle,label in need:
     got = needle in s
