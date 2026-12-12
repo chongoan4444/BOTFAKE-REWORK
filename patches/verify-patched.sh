@@ -32,7 +32,8 @@ need=[("[SEND_COMMENT] FAIL","không nuốt lỗi (#3)"),
       ('Fs=async()=>{try{const e=await so();let ch=!1;','Fs() không tải HTML (#15)'),
       ('no=async()=>{try{await q.setItem("requestCount",0),await ks','no() bỏ Fs (#16)'),
       ('if(n&&n.reason==="install")','onInstalled chỉ reload Zc khi cài (#17)'),
-      ('!O.isFeatureReady("inbox")||!O.get(Jt)','preload chỉ khi thiếu doc_id (#18)')]
+      ('!O.isFeatureReady("inbox")||!O.get(Jt)','preload chỉ khi thiếu doc_id (#18)'),
+      ("self.__rsfObj","ctxFromHtml đọc tại chỗ, bỏ ~6 vòng IPC (#19)")]
 ok=True
 for needle,label in need:
     got = needle in s

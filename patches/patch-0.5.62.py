@@ -161,10 +161,76 @@ PATCHES.append((
     r'''if((!O.isFeatureReady("inbox")||!O.get(Jt))&&await ee.preloadDocIds({pageId:this.pageId,isBusiness:this.isBusiness})'''))
 
 
+
+# ═══════════════ NHÓM GIẢM IPC (ctxFromHtml) ═══════════════
+# 19) ctxFromHtml: mỗi lần init base cho 1 page gọi runStringFunction 6 lần (MRequestConfig,
+#     SiteData, ServerNonce, WebConnectionClassServerGuess, MercuryServerRequestsConfig, LSD)
+#     ⇒ 6 vòng sendMessage → offscreen (dò/khởi tạo offscreen + postMessage → sandbox iframe → eval).
+#     Đổi profile (startCheck) gọi init base ⇒ mỗi tin nhắn/lô page tốn thêm 6 vòng IPC = phần lớn
+#     thời gian "đứng im".
+#     Vá: đọc tại chỗ bằng K() (convertStringToObject có sẵn) — CHỈ fallback offscreen khi parse fail.
+__CTX_SUBS = [
+    (
+        "MRequestConfig",
+        r'''t=e.match(/\["MRequestConfig",\[\],([^\]]+),\d+\]/),t)try{this.m_request_config=await this.runStringFunction(`function() {return ${t[1]};}`,[]),this.lastLoadHtmlAt=new Date().getTime()/1e3}catch{}''',
+        r'''t=e.match(/\["MRequestConfig",\[\],([^\]]+),\d+\]/),t)try{this.m_request_config=self.__rsfObj(t[1]),this.m_request_config&&(this.lastLoadHtmlAt=new Date().getTime()/1e3)}catch{try{this.m_request_config=await this.runStringFunction(`function() {return ${t[1]};}`,[]),this.lastLoadHtmlAt=new Date().getTime()/1e3}catch{}}''',
+    ),
+    (
+        "SiteData",
+        r'''t=e.match(/\["SiteData",\[\],([^\]]+),\d+\]/),t)try{this.SiteData=await this.runStringFunction(`function() {return ${t[1]};}`,[])}catch{}''',
+        r'''t=e.match(/\["SiteData",\[\],([^\]]+),\d+\]/),t)try{this.SiteData=self.__rsfObj(t[1]),this.SiteData||(this.SiteData=await this.runStringFunction(`function() {return ${t[1]};}`,[]))}catch{}''',
+    ),
+    (
+        "ServerNonce",
+        r'''t=e.match(/\["ServerNonce",\[\],([^\]]+),\d+\]/),t)try{this.ServerNonce=await this.runStringFunction(`function() {return ${t[1]};}`,[]),this.ServerNonce&&this.ServerNonce.ServerNonce&&this.webSession.setServerNonce(this.ServerNonce.ServerNonce)}catch{}''',
+        r'''t=e.match(/\["ServerNonce",\[\],([^\]]+),\d+\]/),t)try{this.ServerNonce=self.__rsfObj(t[1]),this.ServerNonce||(this.ServerNonce=await this.runStringFunction(`function() {return ${t[1]};}`,[])),this.ServerNonce&&this.ServerNonce.ServerNonce&&this.webSession.setServerNonce(this.ServerNonce.ServerNonce)}catch{}''',
+    ),
+    (
+        "WebConnectionClassServerGuess",
+        r'''t=e.match(/\["WebConnectionClassServerGuess",\[\],([^\]]+),\d+\]/),t)try{this.WebConnectionClassServerGuess=await this.runStringFunction(`function() {return ${t[1]};}`,[])}catch{}''',
+        r'''t=e.match(/\["WebConnectionClassServerGuess",\[\],([^\]]+),\d+\]/),t)try{this.WebConnectionClassServerGuess=self.__rsfObj(t[1]),this.WebConnectionClassServerGuess||(this.WebConnectionClassServerGuess=await this.runStringFunction(`function() {return ${t[1]};}`,[]))}catch{}''',
+    ),
+    (
+        "MercuryServerRequestsConfig",
+        r'''t=e.match(/\["MercuryServerRequestsConfig",\[\],([^\]]+),\d+\]/),t)try{this.MercuryServerRequestsConfig=await this.runStringFunction(`function() {return ${t[1]};}`,[])}catch{}''',
+        r'''t=e.match(/\["MercuryServerRequestsConfig",\[\],([^\]]+),\d+\]/),t)try{this.MercuryServerRequestsConfig=self.__rsfObj(t[1]),this.MercuryServerRequestsConfig||(this.MercuryServerRequestsConfig=await this.runStringFunction(`function() {return ${t[1]};}`,[]))}catch{}''',
+    ),
+    (
+        "LSD",
+        r'''if(t=G(e,'"LSD",[],')[0],t){const a=await K(t);C.log("FOUND lsd",a.token),this.ctx.lsd=a.token}}''',
+        r'''if(t=G(e,'"LSD",[],')[0],t){let a=null;try{a=K(t)}catch(_x){}a&&typeof a=="object"&&a.token?(C.log("FOUND lsd",a.token),this.ctx.lsd=a.token):this.__lsdPending=t}if(this.__lsdPending)try{const a=await K(this.__lsdPending);a&&a.token&&(this.ctx.lsd=a.token)}catch(_x){}this.__lsdPending=null}''',
+    ),
+]
+
+__CTX_ANCHOR = "async ctxFromHtml(e){"
+__CTX_DEF = ("async ctxFromHtml(e){"
+             "if(!self.__rsfObj)self.__rsfObj=_s=>{var _v=null;try{_v=JSON.parse(_s)}catch(_e){return null}"
+             "return _v&&typeof _v==\"object\"&&!Array.isArray(_v)?_v:null};")
+
+
+def patch_ctx(s):
+    if "self.__rsfObj" in s:
+        print("  [!] 19. ctxFromHtml: đã vá trước đó — bỏ qua")
+        return s
+    if s.count(__CTX_ANCHOR) != 1:
+        print("  [!] 19. ctxFromHtml: không tìm thấy hàm — bỏ qua")
+        return s
+    s = s.replace(__CTX_ANCHOR, __CTX_DEF, 1)
+    n = 0
+    for name, old, new in __CTX_SUBS:
+        if s.count(old) == 1:
+            s = s.replace(old, new, 1)
+            n += 1
+    print(f"  [x] 19. ctxFromHtml: {n}/6 khối đọc tại chỗ — BỎ ~6 vòng IPC mỗi lần init base (fallback offscreen nếu parse fail)")
+    return s
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--in", dest="src", default="0.5.62_0")
     ap.add_argument("--out", dest="dst", default="0.5.62_0-fixed")
+    ap.add_argument("--no-ctx", dest="no_ctx", action="store_true",
+                    help="không vá mục 19 (ctxFromHtml) — giữ nguyên bản gốc")
     args = ap.parse_args()
 
     if not os.path.isdir(args.src):
@@ -193,6 +259,11 @@ def main():
         print(f"  [x] {label}")
         applied.append(label)
 
+    if args.no_ctx:
+        print("  [=] 19. ctxFromHtml: BỎ QUA theo --no-ctx")
+    else:
+        text = patch_ctx(text)
+
     with open(bg, "w", encoding="utf-8") as f:
         f.write(text)
     print(f"\n{SRC_NAME}: {size0} → {len(text)} bytes")
@@ -215,7 +286,8 @@ def main():
     else:
         print("  [=] manifest.json: không cần sửa")
 
-    print(f"\nVá được {len(applied)}/{len(PATCHES)} mục"
+    print(f"\nVá được {len(applied)}+{1 if 'self.__rsfObj' in text else 0}/{len(PATCHES)+1} mục"
+          + ("  (bỏ mục 19 theo --no-ctx)" if args.no_ctx else "")
           + (f", bỏ qua {len(skipped)}" if skipped else ""))
     print("\nCài: chrome://extensions → Developer mode → Load unpacked →", args.dst)
     print("TẮT bản gốc 0.5.62 trước khi bật bản vá (cùng port 'pancake_tab' ⇒ xung đột).")

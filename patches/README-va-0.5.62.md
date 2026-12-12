@@ -37,6 +37,10 @@ Gỡ: tắt bản unpacked, bật lại bản store.
 | 16 | `no()`: gọi `js()` + `Fs()` + `ks()` mỗi lần `onInstalled` **và** `onStartup` | Vừa mở Chrome / vừa cài lại là tải HTML Facebook ngay ⇒ 10–20 s đầu rất ì | Bỏ `Fs()` ở 2 chỗ này |
 | 17 | `onInstalled` + `onStartup`: `Bs()` xoá **toàn bộ** dynamic rule rồi add lại `Zc` | Ghi lại rule mỗi lần cập nhật/bật-tắt ext ⇒ mất rule Referer trong lúc đang gửi | Chỉ reload khi `reason === "install"` |
 | 18 | `getGlobalIdFromInbox(e)`: `(e || !ready) && preloadDocIds(...)` — với `e=!0` (nhánh retry) là **luôn** tải lại HTML inbox + bundle FB | Mỗi lần retry/đổi profile = thêm 1 lượt tải nặng ⇒ lô gửi càng lỗi càng chậm | Chỉ preload khi **thiếu doc_id** thật |
+| 19 | `ctxFromHtml()` gọi `runStringFunction()` **6 lần** (MRequestConfig, SiteData, ServerNonce, WebConnectionClassServerGuess, MercuryServerRequestsConfig, LSD) ⇒ **6 vòng** `sendMessage` → offscreen → sandbox cho **mỗi** lần init base (mỗi tin/lần đổi profile) | Đây là phần lớn thời gian "đứng im" mỗi tin | Đọc tại chỗ bằng `JSON.parse` (**0 vòng IPC**), chỉ fallback offscreen khi parse fail. Không dùng `eval`. Tắt riêng bằng `--no-ctx` |
+
+> **Số đo trên source:** `Fs()` 3 → 1 lần; `runStringFunction` trong `ctxFromHtml` 6 → 0 (khi JSON parse được);
+> `runStringFunction` khi lỗi: treo vĩnh viễn → reject sau 3 s. Chi tiết: `patches/SO-SANH-goc-vs-va.md`.
 
 ### Cái gì **vẫn** có thể lag (không sửa được trong khuôn khổ extension)
 
