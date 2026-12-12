@@ -42,6 +42,18 @@ Gỡ: tắt bản unpacked, bật lại bản store.
 > **Số đo trên source:** `Fs()` 3 → 1 lần; `runStringFunction` trong `ctxFromHtml` 6 → 0 (khi JSON parse được);
 > `runStringFunction` khi lỗi: treo vĩnh viễn → reject sau 3 s. Chi tiết: `patches/SO-SANH-goc-vs-va.md`.
 
+### Lỗi rác trong Console (không phải lỗi gửi) — #20–#24
+
+| # | Sửa gì | Bằng chứng |
+|---|---|---|
+| 20 | `loadPosts`: `his` → `this` (biến `his` **không tồn tại**), chặn `a.data` null | log thật: `TypeError: Cannot read properties of null (reading 'error')` at `$a.loadPosts` |
+| 22 | `parseFbRes`: cắt rác sau object JSON đầu tiên | log thật: `Unexpected non-whitespace character after JSON at position 43366` |
+| 23a/23b | content script: cờ "context đã chết", bọc `chrome.runtime.connect` trong try, `onDisconnect` không retry vô hạn | ảnh Console đầy `Uncaught Error: Extension context invalidated` |
+| 24 | content script: message lúc port chết chỉ xếp hàng, không ném lỗi | harness: gốc 2 connect + 1 uncaught → vá 1 connect + 0 uncaught |
+
+Chi tiết + harness kiểm chứng: `patches/CHAN-DOAN-EXTENSION-CONTEXT.md`.
+
+
 ### Cái gì **vẫn** có thể lag (không sửa được trong khuôn khổ extension)
 
 1. **Không có hàng đợi gửi cho inbox.** Extension nhận `REPLY_INBOX_PHOTO` và bắn ngay; app Pancake

@@ -207,6 +207,22 @@ __CTX_SUBS = [
     ),
 ]
 
+# ---------------------------------------------------------------------------
+# 20-22) Ba lỗi đọc từ log thật (console-1796119063831.log): làm SW ném
+#       ReferenceError/TypeError trong vòng crawl comment ⇒ SW bị Chrome kill sớm.
+# ---------------------------------------------------------------------------
+
+PATCHES.append((
+    "20. loadPosts (crawler comment/ads): sua `his` -> `this` + chan response null",
+    r'''if(a.error){this.currentlyRunning&&clearTimeout(this.currentlyRunning),his.currentlyRunning=setTimeout(this.loadPosts.bind(this),18e5);return}const r=a.data.page?a.data.page.business_comm_items:a.data.node.business_comm_items,s=r.edges;if(s.length==0)return;''',
+    r'''if(!a||a.error||!a.data){this.currentlyRunning&&clearTimeout(this.currentlyRunning),this.currentlyRunning=setTimeout(this.loadPosts.bind(this),18e5);try{C.warning("[LOAD_POSTS] bo qua vong crawl: response rong hoac co error")}catch(_x){}return}const _pg=a.data.page?a.data.page:a.data.node;if(!_pg||!_pg.business_comm_items)return;const r=_pg.business_comm_items,s=(r&&r.edges)||[];if(!s.length)return;'''))
+
+PATCHES.append((
+    "22. parseFbRes: cat rac sau object JSON dau tien (log: 'Unexpected non-whitespace character after JSON')",
+    r'''makeParsable(e,t){return e.replace(/for\s*\(\s*;\s*;\s*\)\s*;\s*/,"")}parseFbRes(e){return JSON.parse(this.makeParsable(e))}''',
+    r'''makeParsable(e,t){return e.replace(/for\s*\(\s*;\s*;\s*\)\s*;\s*/,"")}parseFbRes(e){var _s=this.makeParsable(e);try{return JSON.parse(_s)}catch(_e){var _d=0,_i=-1,_in=!1,_esc=!1;for(var _k=0;_k<_s.length;_k++){var _c=_s[_k];if(_in){if(_esc)_esc=!1;else if(_c==="\\")_esc=!0;else if(_c==='"')_in=!1}else if(_c==='"')_in=!0;else if(_c==="{"||_c==="["){if(_d===0)_i=_k;_d++}else if(_c==="}"||_c==="]"){_d--;if(_d===0&&_i>=0){var _cut=_s.slice(_i,_k+1);try{var _o=JSON.parse(_cut);try{C.warning("[parseFbRes] da cat rac sau JSON tai ",_k+1,"/",_s.length)}catch(_x){}return _o}catch(_y){}_i=-1}}}throw _e}}'''))
+
+
 __CTX_ANCHOR = "async ctxFromHtml(e){"
 __CTX_DEF = ("async ctxFromHtml(e){"
              "if(!self.__rsfObj)self.__rsfObj=_s=>{var _v=null;try{_v=JSON.parse(_s)}catch(_e){return null}"
@@ -229,6 +245,43 @@ def patch_ctx(s):
     print(f"  [x] 19. ctxFromHtml: {n}/7 khối đọc tại chỗ — BỎ ~6 vòng IPC mỗi lần init base (fallback offscreen nếu parse fail)")
     return s
 
+
+# ---------------------------------------------------------------------------
+# 23) "Uncaught Error: Extension context invalidated." (Console trang Pancake)
+#
+# Nguồn thật: content script. Sau khi extension được reload/cập nhật/gỡ, context
+# cũ của page CHẾT nhưng:
+#   * keepAlive `setInterval(… E.postMessage(...) 10s)` vẫn chạy,
+#   * `E.postMessage` ném "Extension context invalidated" ở MỌI message của app
+#     (handle port dùng try/catch đã có, nhưng vòng keepAlive thì không),
+#   * `chrome.runtime.connect` ném lỗi ĐỒNG BỘ ⇒ `E=chrome.runtime.connect(...)`
+#     ném ra ngoài `T()` ⇒ mỗi lần reconnect thêm 1 uncaught error + 1 timer mới.
+# Hậu quả: hàng loạt uncaught error + reconnect loop vô hạn, tranh CPU đúng lúc gửi.
+#
+# Vá: dừng hẳn (không retry) khi context đã chết, bọc connect trong try.
+# ---------------------------------------------------------------------------
+
+CS_NAME = "assets/contentscript.js-9v5GTH37.js"
+CS_PATCHES = []
+
+CS_PATCHES.append((
+    "23a. content script: cờ 'context đã chết' + bọc connect + ngừng keepAlive",
+    r'''const T=()=>{e&&clearInterval(e),s=!1,E=chrome.runtime.connect({name:"pancake_tab"}),console.log("setup_port",E),E&&(window.postMessage({type:"EXTENSION_LOADED",from:"EXTENSION"}),e=setInterval(()=>{try{E.postMessage({type:"WAKE_UP"})}catch{clearInterval(e)}},1e4))''',
+    r'''const XL=()=>{try{return!chrome.runtime||!chrome.runtime.id}catch(_){return!0}};let XD=!1;
+const XS=()=>{XD=!0;try{console.log("[pancake-ext] context invalidated - khong reconnect, F5 trang Pancake de nap lai")}catch(_){}};
+const T=()=>{e&&clearInterval(e),s=!1;if(XD||XL())return XS();try{E=chrome.runtime.connect({name:"pancake_tab"})}catch(_c){return XS()}console.log("setup_port",E),E&&(window.postMessage({type:"EXTENSION_LOADED",from:"EXTENSION"}),e=setInterval(()=>{try{E.postMessage({type:"WAKE_UP"})}catch{clearInterval(e),XD=!0}},1e4))'''))
+
+CS_PATCHES.append((
+    "23b. content script: onDisconnect không retry vô hạn khi context đã chết",
+    r'''setTimeout(()=>{try{T()}catch(_){console.log("Can not setup port with extension",_)}},1e3)''',
+    r'''XL()?XS():setTimeout(()=>{try{T()}catch(_){console.log("Can not setup port with extension",_)}},1e3)'''))
+
+# 24) Message của app trong lúc port chết: chỉ đẩy vào queue (không try/postMessage
+#     trần) ⇒ không sinh thêm uncaught error mỗi lần người dùng bấm gửi.
+CS_PATCHES.append((
+    "24. content script: message lúc port chết chỉ xếp hàng, không phát sinh uncaught",
+    r'''if(s&&E)try{E.postMessage(_.data)}catch(I){console.log("error | re-setup port",I),O(_.data),T()}else O(_.data),E||T();''',
+    r'''XD?O(_.data):s&&E?function(){try{E.postMessage(_.data)}catch(I){console.log("error | re-setup port",I),O(_.data),T()}}():O(_.data),XD||E||T();'''))
 
 def main():
     ap = argparse.ArgumentParser()
@@ -271,6 +324,24 @@ def main():
 
     with open(bg, "w", encoding="utf-8") as f:
         f.write(text)
+
+    # ---- content script: chặn "Extension context invalidated" (mục 23)
+    cs_path = os.path.join(args.dst, CS_NAME)
+    if os.path.exists(cs_path):
+        with open(cs_path, encoding="utf-8") as f:
+            cs = f.read()
+        for label, old, new in CS_PATCHES:
+            n = cs.count(old)
+            if n != 1:
+                print(f"  [!] {label} — KHÔNG khớp ({n} lần) ⇒ bỏ qua, không sửa")
+                skipped.append(label)
+                continue
+            cs = cs.replace(old, new, 1)
+            print(f"  [x] {label}")
+            applied.append(label)
+        with open(cs_path, "w", encoding="utf-8") as f:
+            f.write(cs)
+        os.system(f'node --check "{cs_path}" 2>/dev/null')
     print(f"\n{SRC_NAME}: {size0} → {len(text)} bytes")
 
     print("\nnode --check …")
@@ -291,9 +362,13 @@ def main():
     else:
         print("  [=] manifest.json: không cần sửa")
 
-    print(f"\nVá được {len(applied)}+{1 if 'self.__rsfObj' in text else 0}/{len(PATCHES)+1} mục"
+    _total = len(PATCHES) + len(CS_PATCHES) + 1
+    print(f"\nVá được {len(applied)}+{1 if 'self.__rsfObj' in text else 0}/{_total} mục"
           + ("  (bỏ mục 19 theo --no-ctx)" if args.no_ctx else "")
           + (f", bỏ qua {len(skipped)}" if skipped else ""))
+    print(f"     background: {len([a for a in applied if not a.startswith('23') and not a.startswith('24')])} mục"
+          f" | content script: {len([a for a in applied if a.startswith('23') or a.startswith('24')])} mục"
+          f" | ctxFromHtml: {'1' if 'self.__rsfObj' in text else '0'} mục")
     print("\nCài: chrome://extensions → Developer mode → Load unpacked →", args.dst)
     print("TẮT bản gốc 0.5.62 trước khi bật bản vá (cùng port 'pancake_tab' ⇒ xung đột).")
 

@@ -33,7 +33,9 @@ need=[("[SEND_COMMENT] FAIL","không nuốt lỗi (#3)"),
       ('no=async()=>{try{await q.setItem("requestCount",0),await ks','no() bỏ Fs (#16)'),
       ('if(n&&n.reason==="install")','onInstalled chỉ reload Zc khi cài (#17)'),
       ('!O.isFeatureReady("inbox")||!O.get(Jt)','preload chỉ khi thiếu doc_id (#18)'),
-      ("self.__rsfObj","ctxFromHtml đọc tại chỗ, bỏ ~6 vòng IPC (#19)")]
+      ("self.__rsfObj","ctxFromHtml đọc tại chỗ, bỏ ~6 vòng IPC (#19)"),
+      ("[LOAD_POSTS] bo qua vong crawl","loadPosts không chết vì `his`/response null (#20)"),
+      ("[parseFbRes] da cat rac sau JSON","parseFbRes cắt rác sau JSON (#22)")]
 ok=True
 for needle,label in need:
     got = needle in s
@@ -41,4 +43,19 @@ for needle,label in need:
     print(("   [x] " if got else "   [ ] KHÔNG ") + label)
 sys.exit(0 if ok else 1)
 PY
+echo "→ content script (Extension context invalidated)"
+node --check "$DIR/assets/contentscript.js-9v5GTH37.js"
+python3 - "$DIR/assets/contentscript.js-9v5GTH37.js" "$0.pylib" <<'PYEOF'
+import sys
+sys.path.insert(0, sys.argv[2])
+s = open(sys.argv[1], encoding='utf-8').read()
+for needle, label in [
+    ("context invalidated - khong reconnect", "ngừng reconnect khi context chết (#23a/23b)"),
+    ("XD?O(_.data):", "message lúc port chết chỉ xếp hàng (#24)"),
+]:
+    got = needle in s
+    print(("   [x] " if got else "   [ ] KHÔNG ") + label)
+    if not got:
+        sys.exit(1)
+PYEOF
 echo "OK"
