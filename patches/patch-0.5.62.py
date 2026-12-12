@@ -1,0 +1,175 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+patch-0.5.62.py — vá NHỎ extension Pancake 0.5.62, KHÔNG đổi giao thức với app Pancake.
+
+Nguyên tắc:
+  * Không đổi tên/kiểu message (SEND_COMMENT / SEND_COMMENT_SUCCESS / SEND_COMMENT_FAILURE).
+  * Không đổi danh sách doc_id, không đổi URL, không đổi thứ tự switch-profile của app Pancake.
+  * Chỉ: (1) không nuốt lỗi, (2) không ghi rule Referer rỗng / không phá rule của URL khác,
+    (3) tải lại doc_id 1 lần trước khi bỏ, (4) không cache feedback_id vĩnh viễn,
+    (5) giãn nhịp gửi bình luận để giảm 429 khi bắn lô.
+
+Cách dùng:
+    python3 patches/patch-0.5.62.py
+    python3 patches/patch-0.5.62.py --in 0.5.62_0 --out 0.5.62_0-fixed
+
+Sau đó: chrome://extensions → Developer mode → Load unpacked → chọn 0.5.62_0-fixed.
+TẮT bản gốc 0.5.62 khi bật bản vá (2 bản cùng nối port "pancake_tab" sẽ xung đột).
+"""
+
+import argparse
+import json
+import os
+import shutil
+import sys
+
+SRC_NAME = "assets/background.js-EHsGnyIc.js"
+
+# ---------------------------------------------------------------- patches
+# (nhãn, chuỗi gốc, chuỗi thay thế) — mỗi mục phải khớp ĐÚNG 1 lần.
+
+PATCHES = []
+
+# 1) Referer rule: 1 rule / (header+URL), id suy ra từ hash ⇒ chạy song song không trùng id,
+#    không xoá rule của URL khác. Không ghi rule khi referer rỗng (để browser tự set).
+PATCHES.append((
+    "1. Referer rule theo URL + id ổn định, bỏ rule rỗng",
+    r'''const hs=async(n,e,t,a=!1)=>{try{C.warning(`UPDATE DYNAMIC RULES FOR URL ${n}, HEADER: ${e}`);const r=await chrome.declarativeNetRequest.getDynamicRules();let s=[];if(a){const i=(r==null?void 0:r.filter(o=>{var c;return(o.action.requestHeaders||[]).some(l=>l.header===e&&l.operation==="set")&&((c=o.condition)==null?void 0:c.urlFilter)===n}))||[];s=i==null?void 0:i.map(o=>o.id)}else{const i=r.find(o=>(o.action.requestHeaders||[]).some(c=>c.header===e&&c.operation==="set"));s=i?[i.id]:[]}await chrome.declarativeNetRequest.updateDynamicRules({removeRuleIds:s,addRules:[{id:(s==null?void 0:s.length)===1?s==null?void 0:s[0]:r.length+1,priority:1,action:{type:"modifyHeaders",requestHeaders:[{header:e,operation:"set",value:t}]},condition:{urlFilter:n,resourceTypes:["script","main_frame","sub_frame","xmlhttprequest","websocket"]}}]})}catch(r){console.error("UPDATE DYNAMIC RULE ERROR",r)}}''',
+    r'''const hs=async(n,e,t,a=!1)=>{try{
+if(!n||typeof t!="string"||t==="")return;
+const _rid=s=>{let x=2166136261;const k=String(e)+"|"+String(s==null?"":s);for(let i=0;i<k.length;i++){x^=k.charCodeAt(i);x=Math.imul(x,16777619)>>>0}return 1000+(x%2146483647)};
+const id=_rid(n),r=await chrome.declarativeNetRequest.getDynamicRules(),old=r.find(o=>o.id===id);
+await chrome.declarativeNetRequest.updateDynamicRules({removeRuleIds:old?[old.id]:[],addRules:[{id:id,priority:1,action:{type:"modifyHeaders",requestHeaders:[{header:e,operation:"set",value:t}]},condition:{urlFilter:n,resourceTypes:["script","main_frame","sub_frame","xmlhttprequest","websocket"]}}]})
+}catch(r){console.error("UPDATE DYNAMIC RULE ERROR",r)}}'''))
+
+PATCHES.append((
+    "2. Không gọi set Referer khi không có referer",
+    r'''Ec=async(n,e)=>{const t=await Wa.get(n);await hs(n,"Referer",t||e||"")}''',
+    r'''Ec=async(n,e)=>{const t=await Wa.get(n),v=t||e;if(!v)return;await hs(n,"Referer",v)}'''))
+
+# 3) send(): không nuốt lỗi — log + trả lý do (app đã đọc data.message).
+#    KHÔNG tự retry để tránh gửi trùng bình luận.
+PATCHES.append((
+    "3. Te.send(): không nuốt lỗi, trả message cho app",
+    r'''catch{return{success:!1}}''',
+    r'''catch(_e){try{C.error("[SEND_COMMENT] FAIL postId="+String(this&&this.postId)+" commentId="+String(this&&this.commentId)+" convId="+String(this&&this.conversationId),(_e&&_e.message)||String(_e))}catch(_x){}return{success:!1,message:(_e&&_e.message?String(_e.message):"SEND_COMMENT_ERROR")}}'''))
+
+# 4) switch profile: lỗi thì thử lại 1 lần (2 s), vẫn lỗi thì vẫn chạy t() như cũ
+#    (không đổi hành vi app; nhưng từ patch 3 sẽ thấy lý do thất bại thật).
+PATCHES.append((
+    "4. switch profile: retry 1 lần trước khi chạy tiếp",
+    r'''r?(C.log("SWITCH_PROFILE_BUT_NOT_HANDLE_ERROR"),new ae(e,a).init().then(()=>{C.log("SWITCH PROFILE SUCCESS")}).catch(o=>{C.log("SWITCH PROFILE ERROR: ",o)}).finally(t))''',
+    r'''r?(C.log("SWITCH_PROFILE_BUT_NOT_HANDLE_ERROR"),new ae(e,a).init().then(()=>{C.log("SWITCH PROFILE SUCCESS")}).catch(o=>{C.log("SWITCH PROFILE ERROR: ",o);return new Promise(z=>setTimeout(z,2000)).then(()=>new ae(e,a).init())}).then(()=>{t()}).catch(o=>{C.log("SWITCH PROFILE ERROR (retry): ",o);try{t()}catch(_x){}}))'''))
+
+# 5) feedback_id: TTL 6 h thay vì vĩnh viễn + lỗi rõ khi không bóc được.
+PATCHES.append((
+    "5. post:feedback_id có TTL 6h + lỗi rõ",
+    r'''async getPostFeedbackId(){const e=await q.getItem(`post:feedback_id:${this.postId}`);if(e)return e;const t=await this.getPostHtml(),a=G(t,'"feedback":')[0],r=await K(a);return q.setItem(`post:feedback_id:${this.postId}`,r.id),r.id}''',
+    r'''async getPostFeedbackId(){const e=await q.getItem(`post:feedback_id:${this.postId}`);if(e){try{const _c=JSON.parse(e);if(_c&&_c.id&&_c.at&&Date.now()-_c.at<6*3600*1e3)return _c.id}catch(_x){}}const t=await this.getPostHtml(),a=G(t,'"feedback":')[0];if(!a)throw new Error("POST_FEEDBACK_NOT_FOUND");const r=await K(a);if(!r||!r.id)throw new Error("POST_FEEDBACK_EMPTY");return q.setItem(`post:feedback_id:${this.postId}`,JSON.stringify({id:r.id,at:Date.now()})),r.id}'''))
+
+# 6) getPostHtml: bắt trang login/checkpoint ⇒ lỗi rõ thay vì HTML rác đi tiếp.
+#    Chỉ dựa vào dấu hiệu CHẮC CHẮN (status 401/403/429, URL login|checkpoint, hoặc đúng câu
+#    "Bạn tạm thời bị chặn" mà chính extension đã dùng ở class Xc) — không đoán theo HTML thường.
+PATCHES.append((
+    "6. getPostHtml: phát hiện login/checkpoint",
+    r'''const{response:r,html:s}=await this.getHtmlCommentView(a);if(!this.stopCrawlRedirectPage&&r.url&&r.url!=a){const c=new URL(r.url).searchParams.get("comment_id");return c?(this.commentId=c,await k(r.url)):s}else return s}''',
+    r'''const{response:r,html:s}=await this.getHtmlCommentView(a);if(!this.stopCrawlRedirectPage&&r.url&&r.url!=a){const c=new URL(r.url).searchParams.get("comment_id");return c?(this.commentId=c,await k(r.url)):s}if(r&&(r.status===401||r.status===403||r.status===429)||r&&/login|checkpoint/i.test(String(r.url||""))||/B\u1ea1n t\u1ea1m th\u1eddi b\u1ecb ch\u1eb7n/.test(String(s||"")))throw new Error("POST_HTML_LOGIN_OR_CHECKPOINT status="+(r&&r.status));return s}'''))
+
+# 7) FAILURE phải mang lý do (nhánh kết quả + nhánh exception).
+PATCHES.append((
+    "7. SEND_COMMENT_FAILURE mang lý do (nhánh kết quả)",
+    r''':e.port.postMessage({type:"SEND_COMMENT_FAILURE",taskId:I,message:b.message})})''',
+    r''':e.port.postMessage({type:"SEND_COMMENT_FAILURE",taskId:I,message:(b&&(b.message||b.errorDescription||b.error))||"SEND_COMMENT_FAILED"})})'''))
+
+PATCHES.append((
+    "8. SEND_COMMENT_FAILURE mang lý do (nhánh exception), không bù mù",
+    r'''.catch(b=>{console.log("error",b),g?g():e.port.postMessage({type:"SEND_COMMENT_FAILURE",taskId:I})})''',
+    r'''.catch(b=>{console.error("[SEND_COMMENT] exception",b),e.port.postMessage({type:"SEND_COMMENT_FAILURE",taskId:I,message:(b&&b.message?String(b.message):"SEND_COMMENT_EXCEPTION")})})'''))
+
+# 9) doc_id thiếu sau loadCommentDocs ⇒ thử tải lại 1 lần trước khi bỏ.
+PATCHES.append((
+    "9. Thiếu doc_id ⇒ tải lại 1 lần",
+    r'''async send(){var o;this.initialized||await this.init();const e=await this.getPostHtml();await this.loadCommentDocs(e);''',
+    r'''async send(){var o;this.initialized||await this.init();const e=await this.getPostHtml();await this.loadCommentDocs(e);if(!O.has(xt)){C.warning("[SEND_COMMENT] doc_id "+xt+" missing -> retry preload once");try{await Te.get_SEND_COMMENT_DOC_NAME(this.pageId)}catch(_x){}if(!O.has(xt))try{await this.loadCommentDocs(e)}catch(_y){}}'''))
+
+# 10) guard trước mutation + đọc errors[]/thiếu node ⇒ lý do rõ.
+PATCHES.append((
+    "10. Guard doc_id trước mutation",
+    r'''try{const c=await this.graphql.graphql(xt,i,{__aaid:0,__ccg:"GOOD"''',
+    r'''if(!O.has(xt))return{success:!1,message:"MISSING_DOC_ID:"+xt};try{const c=await this.graphql.graphql(xt,i,{__aaid:0,__ccg:"GOOD"'''))
+
+PATCHES.append((
+    "11. Đọc errors[]/node thiếu của comment_create ⇒ lý do rõ",
+    r'''return C.log("response_send_comment",c),{success:!0,message_id:c.data.comment_create.feedback_comment_edge.node.legacy_fbid,timestamp:c.data.comment_create.feedback_comment_edge.node.created_time}}''',
+    r'''C.log("response_send_comment",c);if(!c||typeof c!="object")return{success:!1,message:"GRAPHQL_RAW:"+String(c).slice(0,180)};if(c.errors&&c.errors.length)return{success:!1,message:String((c.errors[0]&&(c.errors[0].description||c.errors[0].message||c.errors[0].summary))||"GRAPHQL_ERROR"),code:(c.errors[0]&&c.errors[0].code)||null};const _n=c.data&&c.data.comment_create&&c.data.comment_create.feedback_comment_edge&&c.data.comment_create.feedback_comment_edge.node;if(!_n)return{success:!1,message:"COMMENT_CREATE_NODE_MISSING"};return{success:!0,message_id:_n.legacy_fbid,timestamp:_n.created_time}}'''))
+
+# 12) Giãn nhịp 0.6–1.8 s trước khi gửi bình luận (chống 429 khi bắn lô).
+PATCHES.append((
+    "12. Giãn nhịp gửi bình luận 0.6–1.8 s",
+    r'''case"SEND_COMMENT":{await Z();const _=g=>{''',
+    r'''case"SEND_COMMENT":{await Z();await new Promise(_r=>setTimeout(_r,600+Math.floor(Math.random()*1200)));const _=g=>{'''))
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--in", dest="src", default="0.5.62_0")
+    ap.add_argument("--out", dest="dst", default="0.5.62_0-fixed")
+    args = ap.parse_args()
+
+    if not os.path.isdir(args.src):
+        sys.exit(f"không thấy thư mục nguồn: {args.src}")
+    if os.path.abspath(args.src) == os.path.abspath(args.dst):
+        sys.exit("--out phải khác --in (không sửa trực tiếp bản gốc)")
+
+    if os.path.isdir(args.dst):
+        shutil.rmtree(args.dst)
+    shutil.copytree(args.src, args.dst)
+    print(f"Đã copy {args.src} → {args.dst}\n")
+
+    bg = os.path.join(args.dst, SRC_NAME)
+    with open(bg, encoding="utf-8") as f:
+        text = f.read()
+    size0 = len(text)
+    applied, skipped = [], []
+
+    for label, old, new in PATCHES:
+        n = text.count(old)
+        if n != 1:
+            print(f"  [!] {label} — KHÔNG khớp ({n} lần) ⇒ bỏ qua, không sửa")
+            skipped.append(label)
+            continue
+        text = text.replace(old, new, 1)
+        print(f"  [x] {label}")
+        applied.append(label)
+
+    with open(bg, "w", encoding="utf-8") as f:
+        f.write(text)
+    print(f"\n{SRC_NAME}: {size0} → {len(text)} bytes")
+
+    print("\nnode --check …")
+    rc = os.system(f'node --check "{bg}"')
+    print("  cú pháp OK" if rc == 0 else "  [!] CÚ PHÁP LỖI — KHÔNG nên cài bản này")
+
+    mpath = os.path.join(args.dst, "manifest.json")
+    with open(mpath, encoding="utf-8") as f:
+        m = json.load(f)
+    changed = False
+    if m.get("update_url"):
+        del m["update_url"]          # để Chrome không kéo bản gốc đè lên bản vá
+        changed = True
+    if changed:
+        with open(mpath, "w", encoding="utf-8") as f:
+            json.dump(m, f, ensure_ascii=False, indent=3, sort_keys=True)
+        print("  [x] manifest.json: bỏ update_url")
+    else:
+        print("  [=] manifest.json: không cần sửa")
+
+    print(f"\nVá được {len(applied)}/{len(PATCHES)} mục"
+          + (f", bỏ qua {len(skipped)}" if skipped else ""))
+    print("\nCài: chrome://extensions → Developer mode → Load unpacked →", args.dst)
+    print("TẮT bản gốc 0.5.62 trước khi bật bản vá (cùng port 'pancake_tab' ⇒ xung đột).")
+
+
+if __name__ == "__main__":
+    main()
