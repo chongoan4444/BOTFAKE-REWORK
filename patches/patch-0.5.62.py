@@ -196,6 +196,11 @@ __CTX_SUBS = [
         r'''t=e.match(/\["MercuryServerRequestsConfig",\[\],([^\]]+),\d+\]/),t)try{this.MercuryServerRequestsConfig=self.__rsfObj(t[1]),this.MercuryServerRequestsConfig||(this.MercuryServerRequestsConfig=await this.runStringFunction(`function() {return ${t[1]};}`,[]))}catch{}''',
     ),
     (
+        "USIDMetadata",
+        r'''!this.ctx.usid_metadata&&(t=G(e,'"USIDMetadata",[],')[0],t)){const a=await K(t);C.log("FOUND USID metadata",a),this.ctx.usid_metadata=a}''',
+        r'''!this.ctx.usid_metadata&&(t=G(e,'"USIDMetadata",[],')[0],t)){let a=null;try{a=JSON.parse(t)}catch(_x){a=null}a&&typeof a=="object"?(C.log("FOUND USID metadata",a),this.ctx.usid_metadata=a):this.ctx.usid_metadata=await K(t)}''',
+    ),
+    (
         "LSD",
         r'''if(t=G(e,'"LSD",[],')[0],t){const a=await K(t);C.log("FOUND lsd",a.token),this.ctx.lsd=a.token}}''',
         r'''if(t=G(e,'"LSD",[],')[0],t){let a=null;try{a=K(t)}catch(_x){}a&&typeof a=="object"&&a.token?(C.log("FOUND lsd",a.token),this.ctx.lsd=a.token):this.__lsdPending=t}if(this.__lsdPending)try{const a=await K(this.__lsdPending);a&&a.token&&(this.ctx.lsd=a.token)}catch(_x){}this.__lsdPending=null}''',
@@ -221,7 +226,7 @@ def patch_ctx(s):
         if s.count(old) == 1:
             s = s.replace(old, new, 1)
             n += 1
-    print(f"  [x] 19. ctxFromHtml: {n}/6 khối đọc tại chỗ — BỎ ~6 vòng IPC mỗi lần init base (fallback offscreen nếu parse fail)")
+    print(f"  [x] 19. ctxFromHtml: {n}/7 khối đọc tại chỗ — BỎ ~6 vòng IPC mỗi lần init base (fallback offscreen nếu parse fail)")
     return s
 
 
