@@ -8,7 +8,7 @@ không đổi tên message, không thêm quyền, không sửa `manifest` ngoài
 
 ```bash
 python3 patches/patch-0.5.62.py          # tạo ./0.5.62_0-fixed từ ./0.5.62_0
-bash    patches/verify-patched.sh        # node --check + vm.Script + 50 dấu hiệu vá
+bash    patches/verify-patched.sh        # node --check + vm.Script + 55 dấu hiệu vá
 ```
 
 Script in ra từng mục vá, chạy `node --check`, và **bỏ qua** (ghi `KHÔNG khớp`) mục nào không
@@ -163,6 +163,46 @@ hẳn) — nếu shop không dùng tính năng "nghe" của extension thì `--no
 
 **Đã kiểm tra không phá gì:** 480 khai báo top-level, 171 message type, 10 chữ ký hàm
 chính — **thiếu 0**; `try{` 191→244, `catch` 262→323.
+
+### Rà soát vòng 5 — `new Promise(async …)` treo vĩnh viễn (#51)
+
+Vòng này quét **cấu trúc** thay vì định danh: cặp `new Promise(async …)`, Map/Object
+phạm vi module, key storage ghi-mà-không-đọc, key trùng trong object, `case` trùng trong
+switch, method trùng tên giữa các class.
+
+**Kết quả quan trọng nhất: một chuỗi 3 lỗi cộng hưởng trên đúng đường khởi tạo inbox.**
+
+| # | Sửa gì | Vì sao (đo được) |
+|---|---|---|
+| 51a | `makeInboxViewUrl()`: thêm `default` | `switch` không có `default` ⇒ nếu `za.get(pageId)` không khớp case nào, hàm trả **`undefined`** ⇒ `k(undefined)` trả `null` ⇒ `ctxFromHtml(null)` ném `TypeError` |
+| 51b | `InboxNormal.init()`: bọc **toàn bộ** executor trong `try` | Executor `async` + `await` **ngoài** `try` ⇒ nếu `restoreBase()` reject, lỗi thành **unhandledRejection** của một promise bị bỏ, còn promise `init()` trả về thì **pending mãi mãi** |
+| 51c | `sendInbox()`: `await buildSendParams()` vào trong `try` | Cùng bệnh, ngay trên **đường gửi tin**: `findInternalMessage` lỗi ⇒ `sendInbox` treo im lặng, app không bao giờ nhận `SEND_INBOX_FAILURE` |
+
+**Đã chứng minh bằng `node`, không suy đoán:**
+
+```
+--- BẢN GỐC ---
+  [unhandledRejection] FB trả trang lỗi / mất mạng ← promise ngoài KHÔNG BAO GIỜ settle
+kết quả: ### TREO VĨNH VIỄN ###
+--- SAU KHI BỌC TRY ---
+kết quả: REJECTED: FB trả trang lỗi / mất mạng
+```
+
+Đây là lần đầu tiên tìm được lỗi **giải thích được triệu chứng "bấm gửi không có gì
+xảy ra, không lỗi, không timeout"** mà không cần tới log người dùng.
+
+**Harness `patches/tests/vong5.js`** (15/15 PASS trên bản vá) — chạy **thật** code:
+* `makeInboxViewUrl` với `za.get()` trả `false` ⇒ **không** trả `undefined`; case 3/5/6 **không đổi**
+* `restoreBase` reject ⇒ promise **settle** (không treo)
+* `makeInboxViewUrl` reject ⇒ promise **settle**
+* `ctxFromHtml` ném `TypeError` ⇒ promise **settle** (đúng kịch bản 51a+51b)
+* `buildSendParams` reject ⇒ gọi `v({success:!1,message:"BUILD_SEND_PARAMS_ERROR"})`, **không treo**
+
+**Kiểm chứng ngược:** chạy cùng file test trên **bản gốc** ⇒ 2 mục `FAIL` và tiến trình
+**chết vì unhandled rejection** — đúng như dự đoán.
+
+**Đã kiểm tra không phá gì:** 480 khai báo, 171 message type — thiếu 0; mọi URL inbox
+(`www.facebook.com/<id>/inbox`, `latest/inbox/messenger?asset_id=…`) **giữ nguyên**.
 
 Đánh giá tổng thể bản vá (kể cả các điểm yếu chưa xử lý): `patches/DANH-GIA-BAN-VA.md`.
 

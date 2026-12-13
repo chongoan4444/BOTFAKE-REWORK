@@ -340,6 +340,40 @@ PATCHES.append((
     r'''Object.keys(n).map(e=>[e,n[e]])'''))
 
 # ---------------------------------------------------------------------------
+# 51) RÀ SOÁT VÒNG 5 (patches/RA-SOAT-VONG-5.md) — cặp `new Promise(async …)` với
+#     `await` NGOÀI try. Executor async ném ⇒ chỉ tạo unhandledRejection, còn promise
+#     bên ngoài thì PENDING MÃI MÃI. Đây là nguồn của "bấm gửi không có gì xảy ra".
+# ---------------------------------------------------------------------------
+
+# 51a) makeInboxViewUrl(): switch không có default ⇒ za.get() không khớp case nào thì
+#      trả undefined ⇒ k(undefined) trả null ⇒ ctxFromHtml(null) ném TypeError.
+PATCHES.append((
+    "51a. makeInboxViewUrl(): thêm default (không bao giờ trả undefined)",
+    r'''case 7:return`https://business.facebook.com/latest?asset_id=${e}`}}sendInbox(e){const{webOrigin''',
+    r'''case 7:return`https://business.facebook.com/latest?asset_id=${e}`;default:try{C.warning("[INBOX_VIEW_URL] khong xac dinh duoc phien ban UI ("+String(e)+") - dung URL inbox co dien")}catch(_x){}return`https://www.facebook.com/${e}/inbox`}}sendInbox(e){const{webOrigin'''))
+
+# 51b) InboxNormal.init(): await restoreBase/makeInboxViewUrl NGOÀI try ⇒ 1 lần reject là
+#      promise của init() treo vĩnh viễn, KHÔNG catch nào bắt được. Bọc toàn bộ executor.
+PATCHES.append((
+    "51b. InboxNormal.init(): bọc toàn bộ executor trong try (hết treo vĩnh viễn)",
+    r'''init(e,t=!1){return this.reset(),new Promise(async(a,r)=>{const s=await this.base.restoreBase(this.base,e);if(!t&&(s==null?void 0:s.length)==3){C.log("fallback_stored_base_data",s);const[i,o,c]=s;this.base=i,this.cquick_token=o,this.refererUrl=c,a()}else{let i=await ee.makeInboxViewUrl(e);''',
+    r'''init(e,t=!1){return this.reset(),new Promise(async(a,r)=>{try{const s=await this.base.restoreBase(this.base,e);if(!t&&(s==null?void 0:s.length)==3){C.log("fallback_stored_base_data",s);const[i,o,c]=s;this.base=i,this.cquick_token=o,this.refererUrl=c,a()}else{let i=await ee.makeInboxViewUrl(e);'''))
+
+PATCHES.append((
+    "51b+. InboxNormal.init(): đóng try vừa mở (catch gọi r để promise luôn settle)",
+    r'''this.base.persistBase(e,this.cquick_token,i),a();this.refererUrl=i}catch{r()}}})}getCQuickToken(e){''',
+    r'''this.base.persistBase(e,this.cquick_token,i),a();this.refererUrl=i}catch{r()}}}catch(_e){try{C.error("[INBOX_INIT] loi khoi tao - khong de promise treo: "+String(_e&&_e.message||_e))}catch(_x){}r(_e)}})}getCQuickToken(e){'''))
+
+# 51c) sendInbox(): `await this.buildSendParams(e)` và `await Wa.set(...)` nằm NGOÀI try
+#      ⇒ buildSendParams reject (findInternalMessage lỗi) là sendInbox treo im lặng,
+#      app Pancake không bao giờ nhận SEND_INBOX_FAILURE.
+PATCHES.append((
+    "51c. sendInbox(): await buildSendParams/Wa.set vào trong try (không treo im lặng)",
+    r'''const A=await this.buildSendParams(e);var D=new FormData;Object.keys(A).map(function(M,V){var z=A[M];D.append(M,z)}),this.refererUrl&&await Wa.set(y,this.refererUrl);const w=g?ro(g):"NO_TIMEOUT";''',
+    r'''let A,D;try{A=await this.buildSendParams(e);D=new FormData;Object.keys(A).map(function(M,V){var z=A[M];D.append(M,z)});this.refererUrl&&await Wa.set(y,this.refererUrl)}catch(_e){try{C.error("[SEND_INBOX] khong dung duoc tham so gui: "+String(_e&&_e.message||_e))}catch(_x){}return v({success:!1,message:"BUILD_SEND_PARAMS_ERROR"})}const w=g?ro(g):"NO_TIMEOUT";'''))
+
+
+# ---------------------------------------------------------------------------
 # 35-40) Rà soát vòng 2 (patches/RA-SOAT-VONG-2.md).
 #   35/36/37/39/40 = sửa lỗi thật + I/O chết, KHÔNG đổi control flow.
 #   38 = tối ưu đọc trang profile (tách riêng, có cờ --no-profile)

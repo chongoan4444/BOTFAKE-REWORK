@@ -57,13 +57,18 @@ need=[("[SEND_COMMENT] FAIL","không nuốt lỗi (#3)"),
       ('product_id:this.convId','Ml.get(): productId -> convId (#48c)'),
       ('!this.ctx.userID)return','listen(): loggedIn -> userID (#49a)'),
       ('graphqlbatch(Dc,Tc,a).then(_r=>','listen(): .always -> then (#49b)'),
-      ('graphqlbatch(Rc,Sc,a).then(_r=>','load_list_messages: .always -> then (#49c)')]
+      ('graphqlbatch(Rc,Sc,a).then(_r=>','load_list_messages: .always -> then (#49c)'),
+      ('[INBOX_VIEW_URL] khong xac dinh duoc phien ban UI','makeInboxViewUrl có default (#51a)'),
+      ('new Promise(async(a,r)=>{try{const s=await this.base.restoreBase','init() bọc try toàn bộ (#51b)'),
+      ('[INBOX_INIT] loi khoi tao - khong de promise treo','init() không để promise treo (#51b+)'),
+      ('BUILD_SEND_PARAMS_ERROR','sendInbox() không treo khi build params lỗi (#51c)')]
 ok=True
 for needle,label in need:
     got = needle in s
     ok = ok and got
     print(("   [x] " if got else "   [ ] KHÔNG ") + label)
-for bad, label in [('.always(', 'không còn .always() (#49)'),
+for bad, label in [('this.pageId}/inbox`}}loadResource', 'makeInboxViewUrl không còn thiếu default (#51a)'),
+                   ('.always(', 'không còn .always() (#49)'),
                    ('ctx.loggedIn', 'không còn ctx.loggedIn (#49a)'),
                    ('logger.ferror', 'không còn logger.ferror (#46)'),
                    ('Project.reject', 'không còn Project.reject (#47)'),

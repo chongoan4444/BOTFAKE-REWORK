@@ -99,5 +99,13 @@ try {
   check('vong4.js', false, String(e.message).split('\n')[0]);
 }
 
+console.log('9) vòng 5 (#51 — new Promise(async) treo vĩnh viễn)');
+try {
+  const out = execFileSync(process.execPath, [path.join(here, 'vong5.js'), FIX], {encoding: 'utf8'});
+  check('vong5.js: tất cả PASS', !/\[ \] FAIL/.test(out));
+} catch (e) {
+  check('vong5.js', false, String(e.message).split('\n')[0]);
+}
+
 console.log(failed ? `\n${failed} kiểm tra THẤT BẠI` : '\nTẤT CẢ OK');
 process.exit(failed ? 1 : 0);
