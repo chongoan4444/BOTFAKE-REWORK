@@ -8,7 +8,7 @@ không đổi tên message, không thêm quyền, không sửa `manifest` ngoài
 
 ```bash
 python3 patches/patch-0.5.62.py          # tạo ./0.5.62_0-fixed từ ./0.5.62_0
-bash    patches/verify-patched.sh        # node --check + vm.Script + 69 dấu hiệu vá
+bash    patches/verify-patched.sh        # node --check + vm.Script + 72 dấu hiệu vá
 ```
 
 Script in ra từng mục vá, chạy `node --check`, và **bỏ qua** (ghi `KHÔNG khớp`) mục nào không
@@ -55,7 +55,7 @@ Chi tiết + harness kiểm chứng: `patches/CHAN-DOAN-EXTENSION-CONTEXT.md`.
 ### Kiểm chứng tự động (trong repo)
 
 ```bash
-node patches/tests/run-all.js     # 10 phần kiểm tra hành vi: ctxFromHtml 7→2 vòng IPC,
+node patches/tests/run-all.js     # 11 phần kiểm tra hành vi: ctxFromHtml 7→2 vòng IPC,
                                   # parseFbRes không tệ hơn gốc, content script 0 uncaught, cú pháp 4 file
 python3 patches/audit-current.py  # kiểm ngữ nghĩa: mẫu có hại = 0, fallback còn nguyên
 ```
@@ -163,6 +163,31 @@ hẳn) — nếu shop không dùng tính năng "nghe" của extension thì `--no
 
 **Đã kiểm tra không phá gì:** 480 khai báo top-level, 171 message type, 10 chữ ký hàm
 chính — **thiếu 0**; `try{` 191→244, `catch` 262→323.
+
+### Vá bổ sung khi gặp lỗi "không gửi được tin nhắn hình ảnh" (#61)
+
+Người dùng báo gửi ảnh không đi. Truy đường gửi ảnh (`REPLY_INBOX_PHOTO` →
+`InboxNormal.doUpload` → lỗi ⇒ `getErrorHandler`) thì thấy **không phải lỗi mới**, mà là một
+cái bẫy có sẵn trong bản gốc:
+
+| # | Sửa gì | Vì sao gây "không gửi được ảnh" |
+|---|---|---|
+| 61a | thêm `clearUploadBlocked(pageId)` | `setUploadBlocked()` ghi dấu **7 ngày** (`wl = 6048e5`) mỗi khi upload dính `3252001` / "You're Temporarily Blocked" — nhưng **không có chỗ nào xoá dấu** |
+| 61b | `doUpload()`: upload thành công (`payload.metadata[0]`) ⇒ `clearUploadBlocked()` | Dấu cũ còn ⇒ `isUploadBlocked(pageId)` luôn `true` trong 7 ngày ⇒ `getErrorHandler` gặp `1545006`/`1545012` trên tin **có ảnh** sẽ chọn `reuploadPhotosByApi` (đường API `access_token`) thay vì `reuploadPhotos` (đường session đang dùng được) ⇒ **gửi ảnh hỏng, không thử lại đường bình thường** |
+
+**Đo được (`patches/tests/vong6b.js`, 14 kiểm tra, chạy cả 2 bản):**
+
+```
+bản gốc: dính 3252001 ⇒ bị coi là đang chặn
+bản gốc: sau 200 lần upload thành công VẪN coi là đang chặn   ← dấu không bao giờ được xoá
+bản gốc: dấu kéo dài ~168 giờ (7 ngày)
+bản vá : sau khi xoá dấu ⇒ KHÔNG còn coi là đang chặn
+bản vá : chỉ xoá dấu của đúng page được upload
+```
+
+Đối chứng ngược: `vong6b.js` trên bundle gốc ⇒ 2 FAIL, exit 1.
+
+**Nhánh `getErrorHandler` giữ nguyên từng byte** — chỉ làm cờ hết kẹt, không đổi quyết định retry.
 
 ### Rà soát vòng 6 — `ctxFromHtml` là `async` nhưng bị gọi **không `await`** (#52–#60)
 

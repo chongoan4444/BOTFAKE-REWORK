@@ -70,7 +70,10 @@ need=[("[SEND_COMMENT] FAIL","không nuốt lỗi (#3)"),
       ('getProfileSetting(t);return this.unblock(a.id)','handle() return unblock (#57)'),
       ('return o.trigger_post_to_pancake(f,d.node.last_modified_at)','loadPosts chờ rescue_mode (#58)'),
       ('return D.send().catch(_e=>','SEND_STICKER_COMMENT bắt lỗi (#59)'),
-      ('km(I).then($=>{return $.send(D,e,y,b,A,v)})','REPLY_INBOX_PHOTO return send (#60)')]
+      ('km(I).then($=>{return $.send(D,e,y,b,A,v)})','REPLY_INBOX_PHOTO return send (#60)'),
+      ('async clearUploadBlocked(e){','có clearUploadBlocked (#61a)'),
+      ('&&await s.clearUploadBlocked(t)','doUpload xoá dấu chặn (#61b)'),
+      ('[UPLOAD_BLOCKED] upload thanh cong','log khi xoá dấu chặn (#61a)')]
 ok=True
 for needle,label in need:
     got = needle in s

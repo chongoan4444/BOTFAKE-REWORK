@@ -133,3 +133,45 @@ Kiểm tra toàn vẹn sau khi vá: **54 class** (không đổi), **95 message t
 luận ở đây là chạy đoạn code đã trích ra trong Node với đối tượng giả lập, không phải đo trên
 extension đang sống. Nếu anh/chị muốn bước tiếp theo có sức nặng nhất, đó là: cài bản vá, bắn
 một lô 20–30 tin, rồi so log `[INBOX_INIT]`, `[SEND_INBOX]`, `[STICKER_COMMENT]` giữa hai bản.
+
+---
+
+## 7. Bổ sung sau khi người dùng báo "không gửi được tin nhắn hình ảnh"
+
+Truy đường gửi ảnh thì ra một lỗi **khác hẳn** 9 mục ở trên, và **có sẵn trong bản gốc**
+(không do vòng 6 gây ra):
+
+`setUploadBlocked(pageId, response)` ghi `{expiredAt: now + 6048e5}` (**7 ngày**) vào
+`chrome.storage` mỗi khi response upload có `error == 3252001` hoặc `errorSummary ==
+"You're Temporarily Blocked"`. **Không có một chỗ nào đọc lại rồi xoá dấu.**
+
+Dây chuyền hậu quả nằm đúng trên đường gửi ảnh:
+
+```
+doUpload()  →  response có 3252001  →  dấu 7 ngày
+                                          ↓ (7 ngày sau đó)
+sendInbox() →  FB trả 1545006 / 1545012  →  checkCanReuploadPhotos(t) đúng
+                                          ↓
+getErrorHandler(): await this.isUploadBlocked(e)
+                     ? "reuploadPhotosByApi"        ← API access_token
+                     : "reuploadPhotos"             ← đường session bình thường
+```
+
+Nghĩa là **một lần** FB chặn upload (rất hay gặp khi bắn lô ảnh) làm mọi tin có ảnh trong
+**7 ngày** sau đó bị đẩy sang đường `reuploadPhotosByApi` — sai đường, và nếu `accessToken`
+không dùng được thì `.catch(()=>{v()})` **kết thúc promise mà không có lý do** ⇒ app Pancake
+không nhận `REPLY_INBOX_PHOTO_FAILURE` ⇒ UI coi như đang gửi.
+
+Vá (#61a/#61b): thêm `clearUploadBlocked(pageId)`, gọi nó ngay khi `doUpload` thấy
+`payload.metadata[0]` (tức upload **thành công**). Nhánh `getErrorHandler` **giữ nguyên từng
+byte** — chỉ làm cờ hết kẹt.
+
+Đo bằng `patches/tests/vong6b.js` (14 kiểm tra, chạy cả 2 bản): bản gốc sau **200 lần upload
+thành công liên tiếp** vẫn trả `isUploadBlocked === true` với 168 giờ còn lại; bản vá thì
+không. Đối chứng ngược trên bundle gốc: 2 FAIL, exit 1.
+
+### Điều tôi KHÔNG nói
+
+Tôi **không** chứng minh được đây chính là nguyên nhân ca của bạn. Đó là suy luận có căn cứ
+trên đúng đường code, và là lỗi thật đáng vá. Nhưng "gửi ảnh không đi" còn nhiều khả năng khác
+mà **chỉ log của bạn mới phân biệt được** — xem mục 8 dưới đây.

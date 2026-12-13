@@ -440,6 +440,25 @@ PATCHES.append((
 
 
 # ---------------------------------------------------------------------------
+# 61) "Upload bị chặn" không bao giờ được xoá: setUploadBlocked() ghi dấu 7 NGÀY, nhưng
+#     KHÔNG có chỗ nào xoá dấu khi upload thành công. Hệ quả dây chuyền khi gửi ảnh:
+#       - isUploadBlocked(pageId) luôn true trong 7 ngày sau 1 lần dính 3252001;
+#       - getErrorHandler() gặp 1545006/1545012 trên tin CÓ ẢNH ⇒ chọn "reuploadPhotosByApi"
+#         (đường API access_token) thay vì "reuploadPhotos" (đường session đang dùng được)
+#         ⇒ gửi ảnh hỏng, không thử lại đường bình thường.
+#     Vá: xoá dấu ngay khi response upload có metadata[0] (tức upload THÀNH CÔNG).
+# ---------------------------------------------------------------------------
+PATCHES.append((
+    "61a. thêm clearUploadBlocked() (xoá dấu chặn của 1 page)",
+    r'''r[e]={expiredAt:Date.now()+wl},await q.setItem("uploadBlocked",JSON.stringify(r))}}uploadFacebookPhoto(e,''',
+    r'''r[e]={expiredAt:Date.now()+wl},await q.setItem("uploadBlocked",JSON.stringify(r))}}async clearUploadBlocked(e){try{const t=await q.getItem("uploadBlocked");if(!t)return;const a=JSON.parse(t);a&&a[e]&&(delete a[e],await q.setItem("uploadBlocked",JSON.stringify(a)),C.warning("[UPLOAD_BLOCKED] upload thanh cong - da xoa dau chan cu"))}catch(_e){try{await q.removeItems(["uploadBlocked"])}catch(_x){}}}uploadFacebookPhoto(e,'''))
+
+PATCHES.append((
+    "61b. doUpload(): upload thành công ⇒ xoá dấu chặn (không còn kẹt 7 ngày)",
+    r'''await s.setUploadBlocked(t,E);const x=E.payload;''',
+    r'''await s.setUploadBlocked(t,E);E&&E.payload&&E.payload.metadata&&E.payload.metadata[0]&&await s.clearUploadBlocked(t);const x=E.payload;'''))
+
+# ---------------------------------------------------------------------------
 # 35-40) Rà soát vòng 2 (patches/RA-SOAT-VONG-2.md).
 #   35/36/37/39/40 = sửa lỗi thật + I/O chết, KHÔNG đổi control flow.
 #   38 = tối ưu đọc trang profile (tách riêng, có cờ --no-profile)

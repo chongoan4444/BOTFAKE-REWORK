@@ -115,5 +115,13 @@ try {
   check('vong6.js', false, String(e.message).split('\n')[0]);
 }
 
+console.log('11) vòng 6b (#61 — dấu \"upload bị chặn\" kẹt 7 ngày)');
+try {
+  const out = execFileSync(process.execPath, [path.join(here, 'vong6b.js'), FIX], {encoding: 'utf8'});
+  check('vong6b.js: tất cả PASS', !/\[ \] FAIL/.test(out));
+} catch (e) {
+  check('vong6b.js', false, String(e.message).split('\n')[0]);
+}
+
 console.log(failed ? `\n${failed} kiểm tra THẤT BẠI` : '\nTẤT CẢ OK');
 process.exit(failed ? 1 : 0);
