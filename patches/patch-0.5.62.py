@@ -208,6 +208,48 @@ __CTX_SUBS = [
 ]
 
 # ---------------------------------------------------------------------------
+# 35-40) Rà soát vòng 2 (patches/RA-SOAT-VONG-2.md).
+#   35/36/37/39/40 = sửa lỗi thật + I/O chết, KHÔNG đổi control flow.
+#   38 = tối ưu đọc trang profile (tách riêng, có cờ --no-profile)
+# ---------------------------------------------------------------------------
+
+# 35) ks(): retry vô hạn bằng setTimeout lồng nhau, giữ port cũ trong closure mãi mãi.
+PATCHES.append((
+    "35. ks(): giới hạn 12 lần thử rồi dừng (hết timer rác vô hạn)",
+    r'''ks=async(n,e=0)=>{let t=!0,a=await so();for(var r in a)if(a[r]==null){t=!1;break}t?n!=null&&n.port&&n.port.postMessage({type:"REPORT_EXTENSION_STATUS",connectionStatus:a,extVersion:self.pancake_ext_version}):setTimeout(()=>{ks(n,e)},e+5e3)}''',
+    r'''ks=async(n,e=0)=>{let t=!0,a=await so();for(var r in a)if(a[r]==null){t=!1;break}t?n!=null&&n.port&&n.port.postMessage({type:"REPORT_EXTENSION_STATUS",connectionStatus:a,extVersion:self.pancake_ext_version}):e>=12?(()=>{try{C.warning("[STATUS] van thieu thong tin sau 12 lan thu - dung")}catch(_x){}})():setTimeout(()=>{ks(n,e+1)},5e3)}'''))
+
+# 36) yc(): setInterval gọi getPlatformInfo (Promise) không có .catch => unhandled rejection.
+PATCHES.append((
+    "36. yc(): bọc getPlatformInfo trong catch (hết unhandled rejection trong SW)",
+    r'''async function yc(n){let e=null;const t=setInterval(chrome.runtime.getPlatformInfo,25*1e3);try{e=await n}finally{return clearInterval(t),e}}''',
+    r'''async function yc(n){let e=null;const t=setInterval(()=>{try{const _p=chrome.runtime.getPlatformInfo();_p&&_p.catch&&_p.catch(()=>{})}catch(_x){}},25*1e3);try{e=await n}finally{return clearInterval(t),e}}'''))
+
+# 37) la(): timeout/abort bị nuốt im lặng, chỉ console.log (không hiện trong log của app).
+PATCHES.append((
+    "37. la(): log khi request timeout/abort (thay vì im lặng)",
+    r'''catch(_){console.log("Request: Encounter error while fetching",a,n,_)}''',
+    r'''catch(_){try{const _t=_&&_.name==="AbortError";C.warning("[REQ] "+(_t?"TIMEOUT/ABORT":"LOI")+" "+String(a)+" "+String(n).slice(0,140)+" :: "+String(_&&_.name||_&&_.message||_))}catch(_x){}console.log("Request: Encounter error while fetching",a,n,_)}'''))
+
+# 39) no(): requestCount không còn ai đọc (Z() đã no-op từ #34) => bỏ I/O chết.
+PATCHES.append((
+    "39. no(): bỏ ghi requestCount (I/O chết sau #34)",
+    r'''no=async()=>{try{await q.setItem("requestCount",0),await ks(self.pancGlobalWorker)}catch(_e){}}''',
+    r'''no=async()=>{try{await ks(self.pancGlobalWorker)}catch(_e){}}'''))
+
+# 40) Ca: cache ImageData theo URL ảnh, không TTL, không giới hạn => rò RAM.
+PATCHES.append((
+    "40. cache ảnh Ca: giới hạn 50 entry (LRU) - hết rò RAM",
+    r'''const Ca=new Map;async function Qi(n){if(Ca.has(n))return Ca.get(n);''',
+    r'''const Ca=new Map,__caSet=(k,v)=>{try{if(Ca.size>=50){const _it=Ca.keys().next();_it.done||Ca.delete(_it.value)}Ca.set(k,v)}catch(_x){}};async function Qi(n){if(Ca.has(n))return Ca.get(n);'''))
+
+# 40b) thay chỗ ghi cache sau khi tính xong (Ca.set(n,e) -> __caSet(n,e))
+PATCHES.append((
+    "40b. dùng __caSet thay Ca.set khi cache ảnh",
+    r'''})();Ca.set(n,e);try{return await e}''',
+    r'''})();__caSet(n,e);try{return await e}'''))
+
+# ---------------------------------------------------------------------------
 # 25-31, 33-34) Tối ưu đọc từ rà soát toàn bộ (patches/RA-SOAT-TOI-UU.md).
 #   Nguyên tắc: KHÔNG đổi hành vi gửi/nhận với app Pancake, chỉ
 #   (a) giảm I/O storage, (b) thêm log thay cho chỗ nuốt lỗi, (c) chặn retry vô hạn.

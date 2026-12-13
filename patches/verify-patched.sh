@@ -30,7 +30,7 @@ need=[("[SEND_COMMENT] FAIL","không nuốt lỗi (#3)"),
       ("async __rsfRun(e,t){","runStringFunction hết treo + timeout (#13)"),
       ('Z=async()=>{},el=','Z() không còn gọi Fs()/storage (#14 + #34)'),
       ('Fs=async()=>{try{const e=await so();let ch=!1;','Fs() không tải HTML (#15)'),
-      ('no=async()=>{try{await q.setItem("requestCount",0),await ks','no() bỏ Fs (#16)'),
+      ('no=async()=>{try{await ks(','no() bỏ Fs + bỏ requestCount (#16 + #39)'),
       ('if(n&&n.reason==="install")','onInstalled chỉ reload Zc khi cài (#17)'),
       ('!O.isFeatureReady("inbox")||!O.get(Jt)','preload chỉ khi thiếu doc_id (#18)'),
       ("self.__rsfObj","ctxFromHtml đọc tại chỗ, bỏ ~6 vòng IPC (#19)"),
@@ -42,7 +42,11 @@ need=[("[SEND_COMMENT] FAIL","không nuốt lỗi (#3)"),
       ('self.__rsfQ','offscreen tối đa 2 song song (#28)'),
       ('da retry 1 lan van loi - dung','GraphQL retry có giới hạn (#31)'),
       ('self.__logCache','log gộp RAM 5 s (#33)'),
-      ('Z=async()=>{},el=','Z() no-op (#34)')]
+      ('Z=async()=>{},el=','Z() no-op (#34)'),
+      ('sau 12 lan thu - dung','ks() dừng sau 12 lần (#35)'),
+      ('_p.catch&&_p.catch','yc() bọc catch (#36)'),
+      ('[REQ] ','log timeout request (#37)'),
+      ('__caSet','cache ảnh giới hạn 50 (#40)')]
 ok=True
 for needle,label in need:
     got = needle in s

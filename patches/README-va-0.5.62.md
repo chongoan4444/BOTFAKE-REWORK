@@ -86,6 +86,25 @@ python3 patches/audit-current.py  # kiểm ngữ nghĩa: mẫu có hại = 0, fa
 **Còn để ngỏ (cần bạn quyết):** #29 (`base_*` khi `lastLoadHtmlAt` null — tăng rủi ro token cũ),
 #30 (`uploadBlocked` 7 ngày → 12 h), #32 (`Sec-Ch-Ua` giả cứng Chrome 122/macOS — rủi ro cao).
 
+
+### Rà soát vòng 2 — lỗi thật còn sót (#35–#40)
+
+| # | Sửa gì | Vì sao (đọc từ code gốc) |
+|---|---|---|
+| 35 | `ks()` **dừng sau 12 lần thử** + cảnh báo | `setTimeout(()=>ks(n,e), e+5e3)` với `e` **không bao giờ tăng** ⇒ retry vĩnh viễn mỗi 5 s, giữ port cũ trong closure, `await so()` (đọc storage) vô hạn |
+| 36 | `yc()` bọc `getPlatformInfo` trong catch | `setInterval(chrome.runtime.getPlatformInfo, 25e3)` — Promise reject khi ext bị reload ⇒ **unhandled rejection trong SW** (cùng bản chất `context invalidated` nhưng không hiện ở Console trang) |
+| 37 | `la()` log `[REQ] TIMEOUT/ABORT …` | `catch{ console.log(...) }` + trả `null` im lặng; `requestTimeout` của `graphql()` **là code chết** (không truyền xuống `la`) |
+| 39 | `no()` bỏ ghi `requestCount` | sau #34 không còn ai đọc ⇒ I/O chết mỗi lần bật extension |
+| 40 | cache ảnh `Ca` giới hạn **50 entry (LRU)** | `Map` giữ `ImageData` theo URL, **không TTL, không giới hạn** ⇒ rò RAM khi SW sống lâu |
+
+**Harness mới `patches/tests/status-retry.js`** — mô phỏng `so()` luôn thiếu thông tin:
+gốc retry mãi, bản vá dừng sau 12 chu kỳ và in `[STATUS] van thieu thong tin sau 12 lan thu - dung`.
+
+**Để ngỏ có chủ ý:**
+* `#38` dùng lại kết quả `readMainPage()` trong 3 s theo `pageId` — giảm mạnh số lần tải
+  `facebook.com` khi gửi nhiều tin liên tiếp, **nhưng** chạm vùng đổi profile ⇒ cần bạn đồng ý.
+* `La`/`Fa` (cache InboxNormal) không bao giờ dọn — dọn sẽ làm chậm lần gửi sau, nên **không** vá.
+
 Đánh giá tổng thể bản vá (kể cả các điểm yếu chưa xử lý): `patches/DANH-GIA-BAN-VA.md`.
 
 

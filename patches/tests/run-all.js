@@ -75,5 +75,13 @@ try {
   check('optimizations.js chạy được', false, String(e.message).split('\n')[0]);
 }
 
+console.log('6) chống timer rác (#35)');
+try {
+  const out = execFileSync(process.execPath, [path.join(here, 'status-retry.js')], {encoding: 'utf8'});
+  check('ks() dừng sau 12 lần', /\[x\] ks\(\) dừng/.test(out));
+} catch (e) {
+  check('status-retry.js', false, String(e.message).split('\n')[0]);
+}
+
 console.log(failed ? `\n${failed} kiểm tra THẤT BẠI` : '\nTẤT CẢ OK');
 process.exit(failed ? 1 : 0);
