@@ -107,5 +107,13 @@ try {
   check('vong5.js', false, String(e.message).split('\n')[0]);
 }
 
+console.log('10) vòng 6 (#52..#60 — ctxFromHtml async bị gọi không await)');
+try {
+  const out = execFileSync(process.execPath, [path.join(here, 'vong6.js'), FIX], {encoding: 'utf8'});
+  check('vong6.js: tất cả PASS', !/\[ \] FAIL/.test(out));
+} catch (e) {
+  check('vong6.js', false, String(e.message).split('\n')[0]);
+}
+
 console.log(failed ? `\n${failed} kiểm tra THẤT BẠI` : '\nTẤT CẢ OK');
 process.exit(failed ? 1 : 0);

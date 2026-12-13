@@ -180,3 +180,7 @@ thay vì im lặng. Không đổi request, không đổi thứ tự tham số.
 | #52–55 | đã kiểm, **không sửa** | — | — |
 
 Sau vòng 5: **55 mục** (54 background + 1 ctxFromHtml) + 3 content script.
+
+> Số "#52–55" ở bảng trên là cách đánh số **cũ, tạm thời** của vòng 5 (chỉ để đánh dấu 4 chỗ
+> đã xem mà chưa sửa). Vòng 6 sau đó dùng dải **#52–#60** cho 9 lỗi thật — xem
+> `patches/RA-SOAT-VONG-6.md`. Hiện không còn mục nào mang số #52–55 theo nghĩa cũ.

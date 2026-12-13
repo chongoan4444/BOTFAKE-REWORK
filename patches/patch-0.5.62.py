@@ -374,6 +374,72 @@ PATCHES.append((
 
 
 # ---------------------------------------------------------------------------
+# 52-60) RÀ SOÁT VÒNG 6 (patches/RA-SOAT-VONG-6.md) — `ctxFromHtml` là ASYNC nhưng
+#        nhiều chỗ gọi nó KHÔNG await. Hệ quả: base dùng ngay sau đó vẫn TRỐNG
+#        (dtsg/userID/Env chưa có) ⇒ request gửi đi thiếu tham số, hoặc promise bị
+#        bỏ rơi ⇒ unhandled rejection, UI không nhận SUCCESS/FAILURE nào.
+#        Cộng thêm 4 chỗ `await`/`return` thiếu làm Promise.all không chờ việc thật.
+# ---------------------------------------------------------------------------
+
+# 52) load_html(): ctxFromHtml là async. Bỏ await ⇒ caller .then() chạy khi ctx còn trống.
+PATCHES.append((
+    "52. load_html(): await ctxFromHtml (async mà bỏ await ⇒ mất ngữ cảnh im lặng)",
+    r'''async load_html(e){const t=await k(e);this.ctxFromHtml(t)}''',
+    r'''async load_html(e){const t=await k(e);await this.ctxFromHtml(t)}'''))
+
+# 53) Gl.send(): await ctxFromHtml(t) — nếu không, gfid đọc từ html nhưng dtsg/userID chưa có.
+PATCHES.append((
+    "53. Gl.send(): await ctxFromHtml(t) trước khi đọc gfid",
+    r'''e.base.ctxFromHtml(t);var a=t.match(/gfid=(.{16})/g)''',
+    r'''await e.base.ctxFromHtml(t);var a=t.match(/gfid=(.{16})/g)'''))
+
+# 54) Gl.send(): await ctxFromHtml(d) trong try — bản html thứ 2 cũng phải nạp xong.
+PATCHES.append((
+    "54. Gl.send(): await ctxFromHtml(d) trong try (bản dùng response)",
+    r'''e.base.ctxFromHtml(d);const f=d.match(''',
+    r'''await e.base.ctxFromHtml(d);const f=d.match('''))
+
+# 55) Bm.send(): await base.ctxFromHtml(h) — trước khi parseFbRes/buildHeaders dùng ctx.
+PATCHES.append((
+    "55. Bm.send(): await base.ctxFromHtml(h) trước khi gửi",
+    r'''l.base.ctxFromHtml(h);try{const u=l.base.parseFbRes(h)''',
+    r'''await l.base.ctxFromHtml(h);try{const u=l.base.parseFbRes(h)'''))
+
+# 56) createPageContext(): await ctxFromHtml(t) — GraphQL ngay sau đó cần dtsg của base u.
+PATCHES.append((
+    "56. createPageContext(): await ctxFromHtml trước khi gọi GraphQL",
+    r'''u.ctxFromHtml(t);const m=new GraphQL({base:u,pageId:e,isBussiness:!0})''',
+    r'''await u.ctxFromHtml(t);const m=new GraphQL({base:u,pageId:e,isBussiness:!0})'''))
+
+# 57) handle(): return this.unblock(a.id) — trước đây unblock reject vẫn báo BLOCK_FACEBOOK_USER_SUCCESS.
+PATCHES.append((
+    "57. handle() (block/unblock): return this.unblock(a.id) — hết báo SUCCESS giả",
+    r'''{currentProfile:a}=e.getProfileSetting(t);this.unblock(a.id)})''',
+    r'''{currentProfile:a}=e.getProfileSetting(t);return this.unblock(a.id)})'''))
+
+# 58) loadPosts(): return trigger_post_to_pancake — Promise.all phải chờ rescue_mode thật xong
+#     rồi mới đánh dấu lastModifiedAt (nếu không, mất bài khi SW bị kill giữa chừng).
+PATCHES.append((
+    "58. loadPosts(): return trigger_post_to_pancake — Promise.all chờ thật",
+    r'''o.trigger_post_to_pancake(f,d.node.last_modified_at)});await Promise.all(c)''',
+    r'''return o.trigger_post_to_pancake(f,d.node.last_modified_at)});await Promise.all(c)'''))
+
+# 59) SEND_STICKER_COMMENT: send() lỗi trước try (html null, ctxFromHtml reject) ⇒ im lặng.
+PATCHES.append((
+    "59. SEND_STICKER_COMMENT: bắt lỗi send() (không treo task)",
+    r'''A=()=>{var D=new Gl(e,_,g,I,y,b,v);D.send()};ae.startCheck(_,A)''',
+    r'''A=()=>{var D=new Gl(e,_,g,I,y,b,v);return D.send().catch(_e=>{try{C.error("[STICKER_COMMENT] loi gui sticker: "+String(_e&&_e.message||_e))}catch(_x){}try{e.port.postMessage({type:"SEND_STICKER_COMMENT_FAILURE",taskId:v})}catch(_y){}})};ae.startCheck(_,A)'''))
+
+# 60) REPLY_INBOX_PHOTO: `$.send(...)` không return ⇒ lỗi buildParams rơi khỏi .catch,
+#     không bao giờ có REPLY_INBOX_PHOTO_FAILURE (đã dựng lại bằng Node).
+PATCHES.append((
+    "60. REPLY_INBOX_PHOTO: return $.send(...) — lỗi không còn rơi khỏi .catch",
+    r'''km(I).then($=>{$.send(D,e,y,b,A,v)}).catch($=>{console.log($),e.port.postMessage({type:"REPLY_INBOX_PHOTO_FAILURE",taskId:D})})''',
+    r'''km(I).then($=>{return $.send(D,e,y,b,A,v)}).catch($=>{console.log($),e.port.postMessage({type:"REPLY_INBOX_PHOTO_FAILURE",taskId:D})})'''))
+
+
+
+# ---------------------------------------------------------------------------
 # 35-40) Rà soát vòng 2 (patches/RA-SOAT-VONG-2.md).
 #   35/36/37/39/40 = sửa lỗi thật + I/O chết, KHÔNG đổi control flow.
 #   38 = tối ưu đọc trang profile (tách riêng, có cờ --no-profile)

@@ -61,7 +61,16 @@ need=[("[SEND_COMMENT] FAIL","không nuốt lỗi (#3)"),
       ('[INBOX_VIEW_URL] khong xac dinh duoc phien ban UI','makeInboxViewUrl có default (#51a)'),
       ('new Promise(async(a,r)=>{try{const s=await this.base.restoreBase','init() bọc try toàn bộ (#51b)'),
       ('[INBOX_INIT] loi khoi tao - khong de promise treo','init() không để promise treo (#51b+)'),
-      ('BUILD_SEND_PARAMS_ERROR','sendInbox() không treo khi build params lỗi (#51c)')]
+      ('BUILD_SEND_PARAMS_ERROR','sendInbox() không treo khi build params lỗi (#51c)'),
+      ('async load_html(e){const t=await k(e);await this.ctxFromHtml(t)}','load_html await ctxFromHtml (#52)'),
+      ('await e.base.ctxFromHtml(t);var a=t.match(','Gl.send await ctxFromHtml(t) (#53)'),
+      ('await e.base.ctxFromHtml(d);const f=d.match(','Gl.send await ctxFromHtml(d) (#54)'),
+      ('await l.base.ctxFromHtml(h);try{const u=l.base.parseFbRes(h)','Bm.send await ctxFromHtml (#55)'),
+      ('await u.ctxFromHtml(t);const m=new GraphQL(','createPageContext await ctxFromHtml (#56)'),
+      ('getProfileSetting(t);return this.unblock(a.id)','handle() return unblock (#57)'),
+      ('return o.trigger_post_to_pancake(f,d.node.last_modified_at)','loadPosts chờ rescue_mode (#58)'),
+      ('return D.send().catch(_e=>','SEND_STICKER_COMMENT bắt lỗi (#59)'),
+      ('km(I).then($=>{return $.send(D,e,y,b,A,v)})','REPLY_INBOX_PHOTO return send (#60)')]
 ok=True
 for needle,label in need:
     got = needle in s
@@ -74,7 +83,12 @@ for bad, label in [('this.pageId}/inbox`}}loadResource', 'makeInboxViewUrl khôn
                    ('Project.reject', 'không còn Project.reject (#47)'),
                    ('product_id:productId', 'không còn productId (#48c)'),
                    ('this.he.decode', 'không còn this.he (#48a)'),
-                   ('data=JSON.parse(n),data', 'không còn data không khai báo (#45)')]:
+                   ('data=JSON.parse(n),data', 'không còn data không khai báo (#45)'),
+                   (';e.base.ctxFromHtml(t);var a=t.match(', 'không còn ctxFromHtml không await (#53)'),
+                   (';e.base.ctxFromHtml(d);const f=d.match(', 'không còn ctxFromHtml không await (#54)'),
+                   (');l.base.ctxFromHtml(h);try{', 'không còn ctxFromHtml không await (#55)'),
+                   ('A=()=>{var D=new Gl(e,_,g,I,y,b,v);D.send()}', 'không còn send() trần (#59)'),
+                   ('km(I).then($=>{$.send(D,e,y,b,A,v)})', 'không còn send() bỏ rơi (#60)')]:
     if bad in s:
         print('   [ ] KHÔNG ' + label); ok = False
     else:

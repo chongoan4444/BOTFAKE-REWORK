@@ -8,7 +8,7 @@ không đổi tên message, không thêm quyền, không sửa `manifest` ngoài
 
 ```bash
 python3 patches/patch-0.5.62.py          # tạo ./0.5.62_0-fixed từ ./0.5.62_0
-bash    patches/verify-patched.sh        # node --check + vm.Script + 55 dấu hiệu vá
+bash    patches/verify-patched.sh        # node --check + vm.Script + 69 dấu hiệu vá
 ```
 
 Script in ra từng mục vá, chạy `node --check`, và **bỏ qua** (ghi `KHÔNG khớp`) mục nào không
@@ -55,7 +55,7 @@ Chi tiết + harness kiểm chứng: `patches/CHAN-DOAN-EXTENSION-CONTEXT.md`.
 ### Kiểm chứng tự động (trong repo)
 
 ```bash
-node patches/tests/run-all.js     # 13 kiểm tra hành vi: ctxFromHtml 7→2 vòng IPC,
+node patches/tests/run-all.js     # 10 phần kiểm tra hành vi: ctxFromHtml 7→2 vòng IPC,
                                   # parseFbRes không tệ hơn gốc, content script 0 uncaught, cú pháp 4 file
 python3 patches/audit-current.py  # kiểm ngữ nghĩa: mẫu có hại = 0, fallback còn nguyên
 ```
@@ -163,6 +163,43 @@ hẳn) — nếu shop không dùng tính năng "nghe" của extension thì `--no
 
 **Đã kiểm tra không phá gì:** 480 khai báo top-level, 171 message type, 10 chữ ký hàm
 chính — **thiếu 0**; `try{` 191→244, `catch` 262→323.
+
+### Rà soát vòng 6 — `ctxFromHtml` là `async` nhưng bị gọi **không `await`** (#52–#60)
+
+Vòng này quét theo trục **"promise bị bỏ rơi"**: cắt AST rồi đối chiếu mọi chỗ gọi hàm
+`async` mà kết quả không được `await`/`return`/`.then`. Hai vòng quét trước đó trên cùng
+trục cho ra 91 và 89 "nghi vấn" nhưng gần như toàn bộ là **nhiễu do trùng tên biến** của
+bản minify (`set`, `log`, `send`, `init` xuất hiện ở nhiều class khác nhau). Lần này lọc
+theo đúng class/method của extension nên chỉ còn **9 chỗ thật**, tất cả đều đã vá.
+
+| # | Chỗ sửa | Vì sao là lỗi thật |
+|---|---|---|
+| 52 | `load_html()`: `await this.ctxFromHtml(t)` | Caller dùng `.then(...persistBase…, a())`: bản gốc resolve khi ctx **còn trống** ⇒ `persistBase` ghi lại một base **rỗng** (không `dtsg`, không `userID`) vào `chrome.storage` |
+| 53 | `Gl.send()`: `await e.base.ctxFromHtml(t)` | Ngay sau đó đọc `ctx.dtsg`/`ctx.userID` để dựng request gửi sticker ⇒ bản gốc gửi với ctx cũ/rỗng |
+| 54 | `Gl.send()`: `await e.base.ctxFromHtml(d)` (bản html thứ 2) | Cùng lý do, trên nhánh đọc `data-commentid` |
+| 55 | `Bm.send()`: `await l.base.ctxFromHtml(h)` | `parseFbRes`/`buildHeaders` chạy ngay sau, cần ctx mới |
+| 56 | `createPageContext()`: `await u.ctxFromHtml(t)` | `new GraphQL({base:u}).graphql(...)` gọi ngay sau ⇒ GraphQL dựng header từ base rỗng |
+| 57 | `handle()`: `return this.unblock(a.id)` | `.then().catch()` ở `BLOCK_FACEBOOK_USER` chỉ bắt được lỗi **khi có `return`**. Bản gốc: `unblock` reject ⇒ lỗi thành unhandledRejection, app vẫn nhận **`BLOCK_FACEBOOK_USER_SUCCESS`** (báo thành công giả) |
+| 58 | `loadPosts()`: `return o.trigger_post_to_pancake(...)` | `Promise.all(c)` không chờ việc thật ⇒ service worker bị Chrome kill giữa chừng là **mất lượt rescue_mode** của cả lô, mà `lastModifiedAt` đã bị đẩy lên |
+| 59 | `SEND_STICKER_COMMENT`: `.catch` → `SEND_STICKER_COMMENT_FAILURE` | `send()` ném trước `try` (html `null` ⇒ `ctxFromHtml(null)` ném) ⇒ không có message nào ⇒ task treo trên UI |
+| 60 | `REPLY_INBOX_PHOTO`: `return $.send(...)` | `Bm.send` là `async`; gọi trần ⇒ reject **rơi khỏi** `.catch` ⇒ không bao giờ có `REPLY_INBOX_PHOTO_FAILURE` |
+
+**Chạy thật để chứng minh (`patches/tests/vong6.js`, 27 kiểm tra, PASS hết):**
+
+| Mục | Bản gốc | Bản vá |
+|---|---|---|
+| 52 | `dtsg` **còn trống** khi `load_html()` resolve | `dtsg` có ngay |
+| 57 | `unblock` lỗi ⇒ `handle()` **RESOLVE** + `unhandledRejection` | `handle()` **REJECT** |
+| 58 | **0/3** việc xong khi `Promise.all` resolve | **3/3** |
+| 59 | không message nào | `SEND_STICKER_COMMENT_FAILURE` |
+| 60 | không message nào | `REPLY_INBOX_PHOTO_FAILURE` |
+
+**Kiểm chứng ngược:** chạy `vong6.js` trên bundle gốc ⇒ **10 FAIL, exit 1**; trên bản vá ⇒
+**0 FAIL, exit 0**.
+
+**Không sửa (cố ý):** `u.ctxFromHtml(t)` trong `UiContext` fallback của vòng 2 — tôi đã định
+thêm `.catch` nhưng mục #15/#34 đã thay cả vùng `Fs()` đó, nên chuỗi gốc không còn tồn tại;
+ép vá nữa là sửa trên code đã đổi. Ghi lại để không ai tưởng nó bị bỏ sót.
 
 ### Rà soát vòng 5 — `new Promise(async …)` treo vĩnh viễn (#51)
 

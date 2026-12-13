@@ -1,6 +1,6 @@
-# Đánh giá bản vá hiện tại (0.5.62_0-fixed, 55 mục)
+# Đánh giá bản vá hiện tại (0.5.62_0-fixed, 68 mục)
 
-Ngày: 2026-12-12 · Nguồn: `0.5.62_0` (gốc, 412.772 B) → `0.5.62_0-fixed` (416.103 B, **+0.81 %**)
+Ngày: 2026-12-12 · Nguồn: `0.5.62_0` (gốc, 412.772 B) → `0.5.62_0-fixed` (420.107 B, **+1,78 %**)
 Script: `patches/patch-0.5.62.py` · Kiểm tra: `patches/verify-patched.sh`, `patches/audit-current.py`
 
 ---
@@ -10,9 +10,9 @@ Script: `patches/patch-0.5.62.py` · Kiểm tra: `patches/verify-patched.sh`, `p
 | Tiêu chí | Điểm | Ghi chú |
 |---|---|---|
 | **Đúng nguyên tắc "sửa trong khuôn khổ"** | 9/10 | Không đổi tên message, không đổi doc_id, không đổi URL, không đổi giao thức với app Pancake; `manifest.version` vẫn `0.5.62`, chỉ bỏ `update_url` |
-| **Khả năng truy vết (mỗi mục có bằng chứng)** | 9/10 | 28/55 mục có dòng log/HAR/user-report/chạy-thật làm chứng; phần còn lại là suy luận từ code, và từ vòng 4 là **bằng chứng máy đọc được** (quét AST + chạy runtime trong `patches/tests/`) |
+| **Khả năng truy vết (mỗi mục có bằng chứng)** | 9/10 | **38/68** mục có dòng log/HAR/user-report/chạy-thật làm chứng (10 mục vòng 6 đều có harness chạy thật); phần còn lại là suy luận từ code, và từ vòng 4 là **bằng chứng máy đọc được** (quét AST + chạy runtime trong `patches/tests/`) |
 | **An toàn khi áp dụng** | 8/10 | Khớp **đúng 1 lần** mới sửa, lệch là bỏ qua + in cảnh báo; `node --check` + `vm.Script`; idempotent (#19); có `--no-ctx` để tắt riêng mục rủi ro nhất |
-| **Đã kiểm chứng hành vi** | 7/10 | 5 harness chạy thật (chi tiết §3). **Chưa** test trên Chrome thật → mọi "nhanh hơn" là đếm lời gọi, không phải mili-giây |
+| **Đã kiểm chứng hành vi** | 8/10 | 6 harness chạy thật, 10 phần trong `run-all.js` (chi tiết §3). **Chưa** test trên Chrome thật → mọi "nhanh hơn" là đếm lời gọi, không phải mili-giây |
 | **Bao phủ vấn đề lag** | 6/10 | Cắt được phần lớn IPC + tải HTML thừa, nhưng **không** đụng vào nguồn lag lớn nhất: đổi profile mỗi tin |
 | **Bao phủ lỗi comment** | 7/10 | Hết "im lặng", có retry, có lý do; nhưng doc_id vẫn là điểm yếu cấu trúc (cào từ bundle FB) |
 | **Chất lượng tài liệu** | 9/10 | 4 tài liệu: phân tích comment, so sánh gốc↔vá, tại sao phải gỡ cài lại, chẩn đoán context invalidated |
