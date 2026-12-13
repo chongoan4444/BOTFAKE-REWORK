@@ -50,12 +50,30 @@ need=[("[SEND_COMMENT] FAIL","không nuốt lỗi (#3)"),
       ('[UPLOAD_BLOCKED] cache hong','parse cache upload an toàn (#41)'),
       ('[FBID] khong luu duoc feedback id','cache feedback an toàn + 200 entry (#42)'),
       ('if(s!="success"){if(t.shouldStop)return','listen() không hồi sinh sau stop (#43)'),
-      ('self.__refCache','referer cache RAM + 300 (#44)')]
+      ('self.__refCache','referer cache RAM + 300 (#44)'),
+      ('return n?(()=>{try{return JSON.parse(n)||{}}','_n(): bỏ `data` không khai báo (#45)'),
+      ('[THREAD_MAPPING] findAllBlockActions loi','ec(): logger -> C (#46)'),
+      ('Promise.reject("MALFORMED_LOAD_THREADS_RESPONSE")','getFacebookThreads: Project -> Promise (#47)'),
+      ('product_id:this.convId','Ml.get(): productId -> convId (#48c)'),
+      ('!this.ctx.userID)return','listen(): loggedIn -> userID (#49a)'),
+      ('graphqlbatch(Dc,Tc,a).then(_r=>','listen(): .always -> then (#49b)'),
+      ('graphqlbatch(Rc,Sc,a).then(_r=>','load_list_messages: .always -> then (#49c)')]
 ok=True
 for needle,label in need:
     got = needle in s
     ok = ok and got
     print(("   [x] " if got else "   [ ] KHÔNG ") + label)
+for bad, label in [('.always(', 'không còn .always() (#49)'),
+                   ('ctx.loggedIn', 'không còn ctx.loggedIn (#49a)'),
+                   ('logger.ferror', 'không còn logger.ferror (#46)'),
+                   ('Project.reject', 'không còn Project.reject (#47)'),
+                   ('product_id:productId', 'không còn productId (#48c)'),
+                   ('this.he.decode', 'không còn this.he (#48a)'),
+                   ('data=JSON.parse(n),data', 'không còn data không khai báo (#45)')]:
+    if bad in s:
+        print('   [ ] KHÔNG ' + label); ok = False
+    else:
+        print('   [x] ' + label)
 zi = s.index('Z=async()=>')
 if 'Fs(' in s[zi:zi+60]:
     print('   [ ] KHÔNG Z() vẫn gọi Fs()'); ok = False

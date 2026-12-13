@@ -256,6 +256,90 @@ PATCHES.append((
     r'''Wa=function(){const _c=()=>self.__refCache||(self.__refCache={});const _trim=a=>{const _k=Object.keys(a);if(_k.length>300)for(let _i=0;_i<_k.length-300;_i++)delete a[_k[_i]];return a};return{set:async(e,t)=>{try{const a=_c();if(!Object.keys(a).length){const r=await _n();Object.assign(a,r||{})}a[e]=t,_trim(a);try{await Ic(a)}catch(_x){}return t}catch(_e){return t}},get:async e=>{try{const a=_c();if(Object.keys(a).length)return a[e];const r=await _n();Object.assign(a,r||{});return a[e]}catch(_e){return null}}}}()'''))
 
 # ---------------------------------------------------------------------------
+# 45-50) RA SOÁT VÒNG 4 (patches/RA-SOAT-VONG-4.md) — quét AST acorn+eslint-scope
+#        trên bản gốc: tìm định danh KHÔNG khai báo mà bundle thật sự dùng.
+#        Kết quả: 4 lỗi thật (ReferenceError/TypeError), 2 nhánh chết.
+# ---------------------------------------------------------------------------
+
+# 45) _n(): `data` không tồn tại trong bundle ⇒ trong strict mode (ES module) gán vào
+#     biến chưa khai báo là ReferenceError NGAY. Hệ quả: đọc cache referer luôn {} và
+#     mỗi lần set lại ghi đè mất entry của URL khác.
+PATCHES.append((
+    "45. _n(): sửa `data` không khai báo (cache referer đọc được, không ghi đè mất)",
+    r'''return n?(data=JSON.parse(n),data||{}):{}}catch{return{}}}''',
+    r'''return n?(()=>{try{return JSON.parse(n)||{}}catch{return{}}})():{}}catch{return{}}}'''))
+
+# 46) ec(): nhánh catch gọi `logger.ferror` — `logger` không tồn tại (logger thật là `C`)
+#     ⇒ lỗi trong lúc xử lý lỗi, mất luôn giá trị [] mà hàm định trả.
+PATCHES.append((
+    "46. ec(): `logger` -> `C` (catch không còn ném ReferenceError)",
+    r'''catch(t){return logger.ferror("Encounter error while findAllBlockActions",t),[]}}''',
+    r'''catch(t){return C.error("[THREAD_MAPPING] findAllBlockActions loi",t),[]}}'''))
+
+# 47) getFacebookThreads(): `Project.reject()` — `Project` không tồn tại ⇒ ném
+#     ReferenceError ra ngoài, app chỉ thấy "Project is not defined" chứ không thấy
+#     lý do thật (response GraphQL hỏng). Vẫn reject như ý định ban đầu.
+PATCHES.append((
+    "47. getFacebookThreads(): `Project.reject()` -> Promise.reject (giữ lý do lỗi)",
+    r'''catch(r){return C.error("MALFORMED LOAD THREADS RESPONSE",r),Project.reject()}}''',
+    r'''catch(r){return C.error("MALFORMED LOAD THREADS RESPONSE",r),Promise.reject("MALFORMED_LOAD_THREADS_RESPONSE")}}'''))
+
+# 48a) Ml.get() — `this.he` không tồn tại (class Ml không có field he) + `l[1]`/`d[1]`
+#      khi exec() trả null ⇒ TypeError. Nút "lấy sản phẩm từ bài viết" hỏng 100%.
+PATCHES.append((
+    "48a. Ml.get(): bỏ `this.he.decode` + chặn exec() null (og:title/description)",
+    r'''l=o.exec(i),d=c.exec(i),f=l[1]?this.he.decode(l[1]):!1,h=d[1]?this.he.decode(d[1]):!1;if(f&&h){''',
+    r'''l=o.exec(i),d=c.exec(i),f=l&&l[1]?(s=>{try{return decodeURIComponent(s)}catch(_x){return s}})(l[1]):!1,h=d&&d[1]?(s=>{try{return decodeURIComponent(s)}catch(_x){return s}})(d[1]):!1;if(f&&h){'''))
+
+# 48b) Ml.get() — `m[1]` khi regex CommerceProductItemImageBrowser không khớp ⇒ TypeError;
+#      `JSON.parse(m[1])` cũng không được bọc.
+PATCHES.append((
+    "48b. Ml.get(): chặn regex ảnh không khớp + JSON.parse ảnh có try",
+    r'''let p=m[1];p?(p=JSON.parse(m[1]),p=p.map(g=>({url:g.uri,image_data:{width:g.width,height:g.height}}))):p=[];''',
+    r'''let p=null;if(m&&m[1])try{p=JSON.parse(m[1])}catch(_x){p=null}p=p?p.map(g=>({url:g.uri,image_data:{width:g.width,height:g.height}})):[];'''))
+
+# 48c) Ml.get() — `productId` không tồn tại ⇒ ReferenceError ở dòng cuối.
+#      Đây là chỗ DUY NHẤT phải suy luận ngữ nghĩa (không có log/HAR để đối chiếu):
+#      dùng `this.convId` — field duy nhất trong class mang đúng ý "sản phẩm của hội
+#      thoại này", và chính là giá trị app gửi kèm message LOAD_ECOMMERCE_PRODUCT.
+PATCHES.append((
+    "48c. Ml.get(): `productId` -> `this.convId` (hết ReferenceError)",
+    r'''_={product_id:productId,title:f,description:h,images:p};await de(E,_,{},{headers:x})''',
+    r'''_={product_id:this.convId,title:f,description:h,images:p};await de(E,_,{},{headers:x})'''))
+
+# 49a) listen(): `this.ctx.loggedIn` KHÔNG BAO GIỜ được gán (xuất hiện đúng 1 lần
+#      trong toàn bộ extension) ⇒ `!undefined` luôn đúng ⇒ listen() return ngay dòng 1.
+PATCHES.append((
+    "49a. listen(): `ctx.loggedIn` -> `ctx.userID` (điều kiện dừng có thật)",
+    r'''listen(e){if(this.shouldStop||!this.ctx.loggedIn)return;''',
+    r'''listen(e){if(this.shouldStop||!this.ctx.userID)return;'''))
+
+# 49b) listen(): `.always()` không tồn tại trên Promise thật (không có bluebird, không
+#      có Promise.prototype.always trong toàn bộ extension) ⇒ TypeError ngay, và không
+#      catch nào bao ⇒ instance nằm lại ở trạng thái chết.
+PATCHES.append((
+    "49b. listen(): `.always()` -> then/catch (hết TypeError, không unhandled)",
+    r'''this.graphqlbatch(Dc,Tc,a).always((r,s)=>{if(s!="success"){if(t.shouldStop)return;t.currentlyRunning=setTimeout(t.listen.bind(t),Math.random()*200+50);return}const o=JSON.parse(r.split(`
+`,2)[0]).o0.data.viewer.message_threads.nodes;this.handle_list_threads(o),t.currentlyRunning=setTimeout(t.listen.bind(t),Math.random()*200+1e3*60*3)})''',
+    r'''const _cb=(r,s)=>{if(s!="success"){if(t.shouldStop)return;t.currentlyRunning=setTimeout(t.listen.bind(t),Math.random()*200+50);return}const o=JSON.parse(r.split(`
+`,2)[0]).o0.data.viewer.message_threads.nodes;this.handle_list_threads(o),t.currentlyRunning=setTimeout(t.listen.bind(t),Math.random()*200+1e3*60*3)};this.graphqlbatch(Dc,Tc,a).then(_r=>{try{_cb(_r,"success")}catch(_e){try{C.error("[LISTEN_INBOX] loi xu ly",_e)}catch(_x){}}}).catch(_e=>{try{C.error("[LISTEN_INBOX] loi request",_e)}catch(_x){}})'''))
+
+# 49c) load_list_messages(): cùng lỗi `.always()`.
+PATCHES.append((
+    "49c. load_list_messages(): `.always()` -> then/catch",
+    r'''this.graphqlbatch(Rc,Sc,a).always((r,s)=>{if(console.log(s),s!="success")return;const i=JSON.parse(r.split(`
+`,2)[0]);console.log(i);const c=i.o0.data.message_thread.messages;this.handle_list_messages(e,c)})''',
+    r'''const _cb=(r,s)=>{if(console.log(s),s!="success")return;const i=JSON.parse(r.split(`
+`,2)[0]);console.log(i);const c=i.o0.data.message_thread.messages;this.handle_list_messages(e,c)};this.graphqlbatch(Rc,Sc,a).then(_r=>{try{_cb(_r,"success")}catch(_e){try{C.error("[LIST_MESSAGES] loi xu ly",_e)}catch(_x){}}}).catch(_e=>{try{C.error("[LIST_MESSAGES] loi request",_e)}catch(_x){}})'''))
+
+# 50) sa(): fallback `Object.keys(obj)` — `obj` không tồn tại. Nhánh này KHÔNG BAO GIỜ
+#     chạy (Object.entries có từ Chrome 54, MV3 ⇒ Chrome >= 88). Chỉ phòng ngừa.
+PATCHES.append((
+    "50. sa(): fallback `Object.keys(obj)` -> `n` (phòng ngừa, không đổi hành vi)",
+    r'''Object.keys(obj).map(e=>[e,n[e]])''',
+    r'''Object.keys(n).map(e=>[e,n[e]])'''))
+
+# ---------------------------------------------------------------------------
 # 35-40) Rà soát vòng 2 (patches/RA-SOAT-VONG-2.md).
 #   35/36/37/39/40 = sửa lỗi thật + I/O chết, KHÔNG đổi control flow.
 #   38 = tối ưu đọc trang profile (tách riêng, có cờ --no-profile)
@@ -427,12 +511,26 @@ CS_PATCHES.append((
     r'''if(s&&E)try{E.postMessage(_.data)}catch(I){console.log("error | re-setup port",I),O(_.data),T()}else O(_.data),E||T();''',
     r'''XD?O(_.data):s&&E?function(){try{E.postMessage(_.data)}catch(I){console.log("error | re-setup port",I),O(_.data),T()}}():O(_.data),XD||E||T();'''))
 
+def _is_skipped(label, skips):
+    """Mục 48 khớp cả 48a/48b/48c; 42 khớp 42a..42d; 4 chỉ khớp đúng '4'."""
+    lead = label.split(" ")[0].rstrip(".")
+    for x in skips:
+        if lead == x:
+            return True
+        if lead.startswith(x) and lead[len(x):].isalpha() and len(lead) == len(x) + 1:
+            return True
+    return False
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--in", dest="src", default="0.5.62_0")
     ap.add_argument("--out", dest="dst", default="0.5.62_0-fixed")
     ap.add_argument("--no-ctx", dest="no_ctx", action="store_true",
                     help="không vá mục 19 (ctxFromHtml) — giữ nguyên bản gốc")
+    ap.add_argument("--skip", dest="skip", default="",
+                    help="bỏ qua các mục theo tiền tố số, ví dụ: --skip 48,49 "
+                         "(mặc định vá tất cả)")
     args = ap.parse_args()
 
     if not os.path.isdir(args.src):
@@ -450,8 +548,14 @@ def main():
         text = f.read()
     size0 = len(text)
     applied, skipped = [], []
+    _skip = [x.strip() for x in args.skip.split(",") if x.strip()]
 
+    print(f"  Bỏ qua theo --skip: {', '.join(_skip) if _skip else '(không)'}")
     for label, old, new in PATCHES:
+        if _is_skipped(label, _skip):
+            print(f"  [=] {label} — BỎ QUA theo --skip")
+            skipped.append(label)
+            continue
         n = text.count(old)
         if n != 1:
             print(f"  [!] {label} — KHÔNG khớp ({n} lần) ⇒ bỏ qua, không sửa")
@@ -475,6 +579,10 @@ def main():
         with open(cs_path, encoding="utf-8") as f:
             cs = f.read()
         for label, old, new in CS_PATCHES:
+            if _is_skipped(label, _skip):
+                print(f"  [=] {label} — BỎ QUA theo --skip")
+                skipped.append(label)
+                continue
             n = cs.count(old)
             if n != 1:
                 print(f"  [!] {label} — KHÔNG khớp ({n} lần) ⇒ bỏ qua, không sửa")

@@ -91,5 +91,13 @@ try {
   check('vong3.js', false, String(e.message).split('\n')[0]);
 }
 
+console.log('8) vòng 4 (#45..#50 — định danh không khai báo)');
+try {
+  const out = execFileSync(process.execPath, [path.join(here, 'vong4.js'), FIX], {encoding: 'utf8'});
+  check('vong4.js: tất cả PASS', !/\[ \] FAIL/.test(out));
+} catch (e) {
+  check('vong4.js', false, String(e.message).split('\n')[0]);
+}
+
 console.log(failed ? `\n${failed} kiểm tra THẤT BẠI` : '\nTẤT CẢ OK');
 process.exit(failed ? 1 : 0);

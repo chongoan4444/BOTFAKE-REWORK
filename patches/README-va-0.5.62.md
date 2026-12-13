@@ -8,7 +8,7 @@ không đổi tên message, không thêm quyền, không sửa `manifest` ngoài
 
 ```bash
 python3 patches/patch-0.5.62.py          # tạo ./0.5.62_0-fixed từ ./0.5.62_0
-bash    patches/verify-patched.sh        # node --check + vm.Script + 16 dấu hiệu vá
+bash    patches/verify-patched.sh        # node --check + vm.Script + 50 dấu hiệu vá
 ```
 
 Script in ra từng mục vá, chạy `node --check`, và **bỏ qua** (ghi `KHÔNG khớp`) mục nào không
@@ -95,7 +95,7 @@ python3 patches/audit-current.py  # kiểm ngữ nghĩa: mẫu có hại = 0, fa
 | 36 | `yc()` bọc `getPlatformInfo` trong catch | `setInterval(chrome.runtime.getPlatformInfo, 25e3)` — Promise reject khi ext bị reload ⇒ **unhandled rejection trong SW** (cùng bản chất `context invalidated` nhưng không hiện ở Console trang) |
 | 37 | `la()` log `[REQ] TIMEOUT/ABORT …` | `catch{ console.log(...) }` + trả `null` im lặng; `requestTimeout` của `graphql()` **là code chết** (không truyền xuống `la`) |
 | 39 | `no()` bỏ ghi `requestCount` | sau #34 không còn ai đọc ⇒ I/O chết mỗi lần bật extension |
-| 40 | cache ảnh `Ca` giới hạn **50 entry (LRU)** | `Map` giữ `ImageData` theo URL, **không TTL, không giới hạn** ⇒ rò RAM khi SW sống lâu |
+| 40 | cache ảnh `Ca` giới hạn **50 entry (LRU)** | `Map` giữ `ImageData` theo URL, không TTL, không giới hạn. **Đính chính (vòng 4):** `Qi()` có `finally{Ca.delete(n)}` nên entry chỉ tồn tại **khi ảnh đang xử lý** — đây **không phải rò RAM**, chỉ là chặn trần khi bắn song song rất nhiều |
 
 **Harness mới `patches/tests/status-retry.js`** — mô phỏng `so()` luôn thiếu thông tin:
 gốc retry mãi, bản vá dừng sau 12 chu kỳ và in `[STATUS] van thieu thong tin sau 12 lan thu - dung`.
@@ -125,6 +125,44 @@ gốc retry mãi, bản vá dừng sau 12 chu kỳ và in `[STATUS] van thieu th
 **Đã kiểm tra không phá gì:** `RUN_STRING_TIMEOUT`, `__rsfMap`, `__rsfObj`, `__rsfQ`,
 `__logCache`, `Z` no-op, `inboxNormals`, `pancGlobalWorker`, `generateUsid(){return null}`,
 `Sec-Ch-Ua` gốc, doc_id 5 h, `uploadBlocked` 7 ngày — **tất cả còn nguyên**.
+
+### Rà soát vòng 4 — định danh không khai báo (#45–#50)
+
+Vòng này **không đọc log**, mà **parse AST** (acorn + eslint-scope) toàn bộ
+`background.js` rồi hỏi: biến nào đang được **đọc/ghi mà không hề được khai báo**?
+Bundle bị minify thành 19 dòng, mỗi dòng 20–90 KB, nên đây đúng là lớp lỗi mà `grep`
+và đọc bằng mắt bỏ sót. Kết quả trên **bản gốc**: 8 định danh như vậy.
+
+| # | Sửa gì | Vì sao (đo được) |
+|---|---|---|
+| 45 | `_n()`: bỏ `data=JSON.parse(n)` (biến không khai báo) | File là ES module ⇒ **strict mode** ⇒ gán vào biến chưa khai báo là `ReferenceError` **ngay**. Hệ quả: `Wa.get` **luôn** `undefined` (cache referer vô dụng) và mỗi `Wa.set` **ghi đè mất** entry của URL khác. Đã chạy `node` xác nhận: trước vá đọc ra `{}`, sau vá đọc ra đúng entry |
+| 46 | `ec()`: `logger.ferror` → `C.error` | `logger` **không tồn tại** (logger thật là `C`) ⇒ ném **trong `catch`** ⇒ mất luôn giá trị `[]` mà hàm định trả, và lượt xử lý thread-mapping bị bỏ |
+| 47 | `getFacebookThreads()`: `Project.reject()` → `Promise.reject(lý do)` | `Project` không tồn tại ⇒ app chỉ thấy `Project is not defined` thay vì **lý do thật** (response GraphQL hỏng) |
+| 48a–c | `Ml.get()` (nút "lấy sản phẩm"): bỏ `this.he`, chặn `exec()` null, chặn regex ảnh không khớp, `productId` → `this.convId` | **4 lỗi trong cùng 1 hàm**: `this.he` không có trong class, `l[1]`/`m[1]` khi `exec()` trả `null`, `productId` không tồn tại ⇒ chức năng này **hỏng 100%** dù trang FB đủ meta |
+| 49a | `listen()`: `ctx.loggedIn` → `ctx.userID` | `loggedIn` xuất hiện **đúng 1 lần** trong toàn bộ extension và **chưa bao giờ được gán** ⇒ `!undefined` luôn đúng ⇒ `listen()` **return ngay dòng đầu** |
+| 49b–c | `listen()` / `load_list_messages()`: `.always(cb)` → `.then(...).catch(...)` | `.always` **không tồn tại** trên Promise thật (đã grep toàn bộ extension, kể cả `offscreen`/`pancext`/`sandbox.html`: không bluebird, không `Promise.prototype.always`) ⇒ `TypeError` ngay, **không catch nào bao** ⇒ instance nằm lại ở trạng thái chết, bấm "nghe" tiếp không có tác dụng cho tới khi F5 |
+| 50 | `sa()`: `Object.keys(obj)` → `Object.keys(n)` | `obj` không tồn tại, **nhưng nhánh này không bao giờ chạy** (`Object.entries` có từ Chrome 54, MV3 ⇒ Chrome ≥ 88). Thuần phòng ngừa, **không đổi hành vi** |
+
+**Harness `patches/tests/vong4.js`** (đã chạy, 20/20 PASS) — chạy **thật** code đã vá,
+không chỉ grep:
+* `Wa.get` đọc lại được entry đã lưu; `Wa.set` **không xoá** entry của URL khác
+* `ec()` đầu vào sai ⇒ **không ném**, trả `[]`; vẫn tìm đúng phần tử lồng nhau
+* `getFacebookThreads()` reject bằng `MALFORMED_LOAD_THREADS_RESPONSE` (có lý do)
+* og:title khớp ⇒ decode đúng; **không khớp ⇒ `false`, không ném**
+* chưa có `userID` ⇒ `listen()` **không** gửi request
+* `sa()` chạy đúng
+
+**Quét lại sau khi vá** (acorn + eslint-scope trên bản đã vá): `logger`, `Project`,
+`data`, `productId`, `obj`, `his`, `_listener` — **không còn cái nào**. Danh sách còn
+lại toàn là global hợp lệ (`chrome`, `self`, `fetch`, `GraphQL`, …).
+
+**Hai mục cần cân nhắc trước khi cài** (đều **tắt được**, xem cột cuối):
+`#48` là chỗ **duy nhất** phải suy luận ngữ nghĩa (`convId`) vì không có log/HAR nào
+chứa `LOAD_ECOMMERCE_PRODUCT`; `#49` làm **LISTEN_INBOX chạy lại được** (trước đó chết
+hẳn) — nếu shop không dùng tính năng "nghe" của extension thì `--no-49` cho chắc.
+
+**Đã kiểm tra không phá gì:** 480 khai báo top-level, 171 message type, 10 chữ ký hàm
+chính — **thiếu 0**; `try{` 191→244, `catch` 262→323.
 
 Đánh giá tổng thể bản vá (kể cả các điểm yếu chưa xử lý): `patches/DANH-GIA-BAN-VA.md`.
 

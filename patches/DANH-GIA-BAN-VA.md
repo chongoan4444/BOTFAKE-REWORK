@@ -1,4 +1,4 @@
-# Đánh giá bản vá hiện tại (0.5.62_0-fixed, 24 mục)
+# Đánh giá bản vá hiện tại (0.5.62_0-fixed, 50 mục)
 
 Ngày: 2026-12-12 · Nguồn: `0.5.62_0` (gốc, 412.772 B) → `0.5.62_0-fixed` (416.103 B, **+0.81 %**)
 Script: `patches/patch-0.5.62.py` · Kiểm tra: `patches/verify-patched.sh`, `patches/audit-current.py`
@@ -10,7 +10,7 @@ Script: `patches/patch-0.5.62.py` · Kiểm tra: `patches/verify-patched.sh`, `p
 | Tiêu chí | Điểm | Ghi chú |
 |---|---|---|
 | **Đúng nguyên tắc "sửa trong khuôn khổ"** | 9/10 | Không đổi tên message, không đổi doc_id, không đổi URL, không đổi giao thức với app Pancake; `manifest.version` vẫn `0.5.62`, chỉ bỏ `update_url` |
-| **Khả năng truy vết (mỗi mục có bằng chứng)** | 9/10 | 20/24 mục có dòng log/HAR/user-report làm chứng; 4 mục còn lại là suy luận từ code (ghi rõ bên dưới) |
+| **Khả năng truy vết (mỗi mục có bằng chứng)** | 9/10 | 24/50 mục có dòng log/HAR/user-report làm chứng; phần còn lại là suy luận từ code, và từ vòng 4 là **bằng chứng máy đọc được** (quét AST + chạy runtime trong `patches/tests/`) |
 | **An toàn khi áp dụng** | 8/10 | Khớp **đúng 1 lần** mới sửa, lệch là bỏ qua + in cảnh báo; `node --check` + `vm.Script`; idempotent (#19); có `--no-ctx` để tắt riêng mục rủi ro nhất |
 | **Đã kiểm chứng hành vi** | 7/10 | 5 harness chạy thật (chi tiết §3). **Chưa** test trên Chrome thật → mọi "nhanh hơn" là đếm lời gọi, không phải mili-giây |
 | **Bao phủ vấn đề lag** | 6/10 | Cắt được phần lớn IPC + tải HTML thừa, nhưng **không** đụng vào nguồn lag lớn nhất: đổi profile mỗi tin |
@@ -101,7 +101,7 @@ Không có mục nào làm bản vá "không chạy được": nếu một mục
 * Mỗi mục vá khớp **đúng 1 lần**; lệch ⇒ bỏ qua + cảnh báo (không build ra file nửa vời).
 * `verify-patched.sh` kiểm 3 lớp: cú pháp → parse bằng `vm.Script` → 22 dấu hiệu nội dung.
 * `audit-current.py` kiểm **ngữ nghĩa** (đếm mẫu có hại, kiểm "vẫn còn đường fallback").
-* Có đường lùi: `--no-ctx` tắt riêng mục rủi ro nhất (#19).
+* Có đường lùi: `--no-ctx` tắt riêng #19; `--skip 48,49` tắt các mục phải suy luận ngữ nghĩa / đổi hành vi.
 * Mọi bootstrapping đều idempotent (chạy 2 lần không hỏng).
 
 **Điểm yếu**

@@ -100,6 +100,13 @@ Mỗi ảnh comment/ảnh inbox được resize sẽ nằm lại trong RAM.
 
 **Vá #40 (nhẹ):** giới hạn 50 entry, xoá entry cũ nhất (LRU) — chỉ 3 dòng, không đổi hành vi.
 
+> ⚠️ **ĐÍNH CHÍNH (vòng 4).** Câu "rò RAM" ở trên là **sai**. Đọc lại đúng chỗ dùng:
+> `Qi()` chỉ dùng `Ca` để **dedupe ảnh đang xử lý**, và có
+> `finally{ Ca.delete(n) }` — entry bị xoá ngay khi xong. Vì vậy `Ca` chỉ giữ ảnh
+> **đang bay**, không tích luỹ theo thời gian. #40 vì thế là **tối ưu thẩm mỹ**
+> (chặn trần 50 entry khi bắn song song cực nhiều), **không phải sửa lỗi rò RAM**.
+> Mục này vẫn vô hại và vẫn được giữ, chỉ hạ mức độ từ "sửa lỗi" xuống "phòng ngừa".
+
 ### 2.4 `REQUEST_COUNT`/`requestCount` không còn ý nghĩa
 Sau #14 + #34. Có thể xoá hẳn khỏi `no()`. → chung **#39**.
 
