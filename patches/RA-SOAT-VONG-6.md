@@ -175,3 +175,25 @@ không. Đối chứng ngược trên bundle gốc: 2 FAIL, exit 1.
 Tôi **không** chứng minh được đây chính là nguyên nhân ca của bạn. Đó là suy luận có căn cứ
 trên đúng đường code, và là lỗi thật đáng vá. Nhưng "gửi ảnh không đi" còn nhiều khả năng khác
 mà **chỉ log của bạn mới phân biệt được** — xem mục 8 dưới đây.
+
+---
+
+## 8. Cần log của bạn để chỉ đúng chỗ (tôi không đoán thay)
+
+Trong Console của **service worker** (chrome://extensions → bản vá → "Inspect views:
+service worker"), khi bấm gửi một tin **có ảnh**, đọc theo đúng thứ tự sau:
+
+| Bước | Log / thông báo cần tìm | Nếu thấy ⇒ thủ phạm |
+|---|---|---|
+| 1 | `SEND_INBOX` / `Time remain send inbox:` **không xuất hiện** | tin không vào tới extension ⇒ sai pageId/port, không phải lỗi upload |
+| 2 | `[UPLOAD_BLOCKED] …` (bản vá mới in khi xoá dấu) hoặc lỗi `3252001` | bị FB chặn upload — #61 giúp gỡ kẹt, nhưng vẫn phải chờ FB hết chặn |
+| 3 | `InboxNormal: Encounter error while sendInbox` + object lỗi | đọc `H.error` / `errorDescription`: `1545012`, `1545006`, `1357004`, `1390008` ⇒ xem bước 5 |
+| 4 | `REPLY_INBOX_PHOTO_FAILURE` có `error:` | app **có** nhận lỗi ⇒ UI phải báo đỏ; nếu UI vẫn im ⇒ lỗi phía app Pancake, không phải extension |
+| 5 | **không** có `REPLY_INBOX_PHOTO_FAILURE` mà cũng **không** có `SUCCESS` | đúng nhánh `reuploadPhotosByApi().catch(()=>{v()})` — promise kết thúc **không lý do**. Đây là chỗ #61 nhắm tới, và là chỗ tôi **nên vá tiếp** nếu bạn gặp |
+| 6 | `CAN_NOT_LOAD_FILE_TO_UPLOAD` | `ca(url)` không tải được ảnh: URL ảnh hết hạn / chặn CORS / ảnh trên host cần cookie ⇒ lỗi tải file, không phải lỗi gửi |
+| 7 | `[INBOX_VIEW_URL]` / `[INBOX_INIT]` | đường khởi tạo inbox hỏng (vòng 5, #51) |
+
+Nếu ở **bước 5**, đó là một lỗi nữa tôi đã thấy và **cố ý chưa sửa**: hai nhánh
+`reuploadPhotos` / `reuploadPhotosByApi` trong `sendInbox` kết thúc promise bằng `v()` **trần**
+— app Pancake không nhận được `REPLY_INBOX_PHOTO_FAILURE`, UI treo ở "đang gửi". Vá nó là
+thay đổi hành vi báo lỗi (thêm message), nên tôi để bạn quyết.
