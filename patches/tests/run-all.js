@@ -66,5 +66,14 @@ for (const f of ['background.js-EHsGnyIc.js', 'contentscript.js-9v5GTH37.js',
   }
 }
 
+console.log('5) tối ưu #25/#28/#31/#33/#34');
+try {
+  const out = execFileSync(process.execPath, [path.join(here, 'optimizations.js'), FIX], {encoding: 'utf8'});
+  const bad = (out.match(/\[ \] FAIL/g) || []).length;
+  check('optimizations.js: tất cả PASS', bad === 0, bad ? bad + ' mục fail' : '');
+} catch (e) {
+  check('optimizations.js chạy được', false, String(e.message).split('\n')[0]);
+}
+
 console.log(failed ? `\n${failed} kiểm tra THẤT BẠI` : '\nTẤT CẢ OK');
 process.exit(failed ? 1 : 0);

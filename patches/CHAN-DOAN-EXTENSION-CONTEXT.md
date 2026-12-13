@@ -105,7 +105,8 @@ Kiểm chứng (harness Node, chạy cả `parseFbRes` gốc và vá):
 | **23a/23b** | content script: cờ `context chết`, bọc `connect` trong try, `onDisconnect` không retry vô hạn | Hết hàng loạt `Extension context invalidated`, hết reconnect loop |
 | **24** | content script: message lúc port chết → chỉ xếp hàng | Không sinh uncaught mỗi lần bấm gửi |
 
-Tổng bản vá hiện tại: **23 mục code (background 20 + content script 3) + 1 mục `ctxFromHtml`** = **24**.
+Tổng bản vá hiện tại: **31 mục code (background 28 + content script 3) + 1 mục `ctxFromHtml`** = **32**.
+Đợt tối ưu #25–#34 (I/O log, retry, offscreen) ghi ở `patches/RA-SOAT-TOI-UU.md`.
 
 ---
 

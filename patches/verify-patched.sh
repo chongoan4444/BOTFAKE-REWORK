@@ -28,19 +28,29 @@ need=[("[SEND_COMMENT] FAIL","không nuốt lỗi (#3)"),
       ("retry preload once","doc_id retry (#9)"),
       ("setTimeout(_r,600+","giãn nhịp comment (#12)"),
       ("async __rsfRun(e,t){","runStringFunction hết treo + timeout (#13)"),
-      ('Z=async()=>{try{const n=await q.getItem("requestCount")||0;await q.setItem("requestCount",n>1e4?1:n+1)}catch(_e){}}','Z() không kích Fs() (#14)'),
+      ('Z=async()=>{},el=','Z() không còn gọi Fs()/storage (#14 + #34)'),
       ('Fs=async()=>{try{const e=await so();let ch=!1;','Fs() không tải HTML (#15)'),
       ('no=async()=>{try{await q.setItem("requestCount",0),await ks','no() bỏ Fs (#16)'),
       ('if(n&&n.reason==="install")','onInstalled chỉ reload Zc khi cài (#17)'),
       ('!O.isFeatureReady("inbox")||!O.get(Jt)','preload chỉ khi thiếu doc_id (#18)'),
       ("self.__rsfObj","ctxFromHtml đọc tại chỗ, bỏ ~6 vòng IPC (#19)"),
       ("[LOAD_POSTS] bo qua vong crawl","loadPosts không chết vì `his`/response null (#20)"),
-      ("[parseFbRes] da cat rac sau JSON","parseFbRes cắt rác sau JSON (#22)")]
+      ("[parseFbRes] da cat rac sau JSON","parseFbRes cắt rác sau JSON (#22)"),
+      ('[CTX] thieu token','báo token thiếu (#25)'),
+      ('[DOCID] tai bundle bi chan','log khi bundle bị 429/5xx (#26)'),
+      ('[GRAPHQL] khong parse duoc','không nuốt lỗi parse (#27)'),
+      ('self.__rsfQ','offscreen tối đa 2 song song (#28)'),
+      ('da retry 1 lan van loi - dung','GraphQL retry có giới hạn (#31)'),
+      ('self.__logCache','log gộp RAM 5 s (#33)'),
+      ('Z=async()=>{},el=','Z() no-op (#34)')]
 ok=True
 for needle,label in need:
     got = needle in s
     ok = ok and got
     print(("   [x] " if got else "   [ ] KHÔNG ") + label)
+zi = s.index('Z=async()=>')
+if 'Fs(' in s[zi:zi+60]:
+    print('   [ ] KHÔNG Z() vẫn gọi Fs()'); ok = False
 sys.exit(0 if ok else 1)
 PY
 echo "→ content script (Extension context invalidated)"

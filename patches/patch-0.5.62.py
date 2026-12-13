@@ -208,6 +208,60 @@ __CTX_SUBS = [
 ]
 
 # ---------------------------------------------------------------------------
+# 25-31, 33-34) Tối ưu đọc từ rà soát toàn bộ (patches/RA-SOAT-TOI-UU.md).
+#   Nguyên tắc: KHÔNG đổi hành vi gửi/nhận với app Pancake, chỉ
+#   (a) giảm I/O storage, (b) thêm log thay cho chỗ nuốt lỗi, (c) chặn retry vô hạn.
+# ---------------------------------------------------------------------------
+
+# 25) ctxFromHtml: 6 khối token nằm trong catch{} rỗng ⇒ thiếu token mà không ai biết.
+#     Thêm cảnh báo ngay trước buildHeaders() (cuối ctxFromHtml), KHÔNG đổi control flow.
+PATCHES.append((
+    "25. ctxFromHtml: báo token nào bị thiếu (thay vì catch{} im lặng)",
+    r'''buildHeaders(){return this.MercuryServerRequestsConfig?''',
+    r'''__ctxAudit(){try{const _m=[];this.m_request_config||_m.push("MRequestConfig");this.SiteData||_m.push("SiteData");this.ServerNonce||_m.push("ServerNonce");this.WebConnectionClassServerGuess||_m.push("WebConnectionClassServerGuess");this.MercuryServerRequestsConfig||_m.push("MercuryServerRequestsConfig");this.ctx&&this.ctx.lsd||_m.push("LSD");_m.length&&C.warning("[CTX] thieu token: "+_m.join(","))}catch(_x){}}buildHeaders(){return this.MercuryServerRequestsConfig?'''))
+
+# 26) ajaxWithoutException: 429/5xx trả null hoàn toàn im lặng ⇒ "doc_id tự nhiên mất".
+PATCHES.append((
+    "26. tải bundle bị 429/5xx: có log thay vì im lặng",
+    r'''parseResponse:async a=>a.status>=500||a.status===429?null:await a.text()''',
+    r'''parseResponse:async a=>{if(a.status>=500||a.status===429){try{C.warning("[DOCID] tai bundle bi chan: HTTP "+a.status+" "+String(e).slice(0,120))}catch(_x){}return null}return await a.text()}'''))
+
+# 27) makeErrorHandler: parseFbRes ném ⇒ mất tín hiệu "cần đăng nhập lại" (re-open browser).
+PATCHES.append((
+    "27. makeErrorHandler: không nuốt lỗi parse (giữ tín hiệu re-open browser)",
+    r'''return t?this.notifyErrorToParentWindow.bind(this,"reopenBrowser"):"retry"}catch{}}''',
+    r'''return t?this.notifyErrorToParentWindow.bind(this,"reopenBrowser"):"retry"}catch(_pe){try{C.warning("[GRAPHQL] khong parse duoc response de xet re-open: "+String(_pe&&_pe.message||_pe))}catch(_x){}}}'''))
+
+# 28) runStringFunction: giới hạn 2 lời gọi đồng thời sang offscreen (đã có timeout 3s từ #13).
+PATCHES.append((
+    "28. offscreen: tối đa 2 lời gọi song song (hết dồn listener khi SW vừa tỉnh)",
+    r'''const _p=se.prototype.__rsfRun.call(this,e,t);_m.set(_rk,_p);_p.then(()=>_m.delete(_rk),()=>_m.delete(_rk));return _p}''',
+    r'''const _q=self.__rsfQ||(self.__rsfQ={n:0,w:[]});const _run=()=>{_q.n++;const _p=se.prototype.__rsfRun.call(this,e,t);_p.then(()=>{_q.n--;const _nx=_q.w.shift();_nx&&_nx()},()=>{_q.n--;const _nx=_q.w.shift();_nx&&_nx()});_m.set(_rk,_p);_p.then(()=>_m.delete(_rk),()=>_m.delete(_rk));return _p};if(_q.n<2)return _run();return new Promise((_res,_rej)=>{_q.w.push(()=>{try{_res(_run())}catch(_e2){_rej(_e2)}})})}'''))
+
+# 31) GraphQL retry không kiểm tra hasRetried ⇒ có thể retry vòng (nguồn spam FB / checkpoint).
+PATCHES.append((
+    "31a. graphql(): chỉ retry 1 lần (hết vòng retry vô hạn khi gặp re-open)",
+    r'''if(x==="retry")return await Ze(),await(await le(this.pageId,!0)).init(this.pageId),this.graphql(e,t,a,!0);''',
+    r'''if(x==="retry")return r?(C.error("[GRAPHQL] da retry 1 lan van loi - dung, khong dam vao FB nua"),p):(await Ze(),await(await le(this.pageId,!0)).init(this.pageId),this.graphql(e,t,a,!0));'''))
+
+PATCHES.append((
+    "31b. graphqlbatch(): chỉ retry 1 lần",
+    r'''if(u==="retry")return await Ze(),await(await le(this.pageId,!0)).init(this.pageId),this.graphqlbatch({...e,hasRetried:!0});''',
+    r'''if(u==="retry")return r?(C.error("[GRAPHQL] batch da retry 1 lan van loi - dung"),h):(await Ze(),await(await le(this.pageId,!0)).init(this.pageId),this.graphqlbatch({...e,hasRetried:!0}));'''))
+
+# 33) externalGraphLog: mỗi dòng log = 1 đọc + 1 ghi chrome.storage (I/O đĩa) trên hot path.
+PATCHES.append((
+    "33. log: gộp trong RAM, chỉ ghi storage mỗi 5 s (bớt hàng trăm I/O mỗi lô)",
+    r'''async log(e,t){console.log("log_",e,t);try{let a=await q.getItem(ya);if(a)a=JSON.parse(a),a[e]?a[e][t]||a[e][t]===0?a[e][t]=a[e][t]+1:a[e][t]=1:a[e]={[t]:1},a[e][t]>li?(a[e][t]=0,await q.setItem(ya,JSON.stringify(a)),await this.sendLog(e,t)):await q.setItem(ya,JSON.stringify(a));else{let r={[e]:{[t]:1}};await q.setItem(ya,JSON.stringify(r))}}catch{}}''',
+    r'''async log(e,t){try{console.log("log_",e,t);const _c=self.__logCache||(self.__logCache={map:null,dirty:!1,timer:0,locks:{}});if(!_c.map){const _raw=await q.getItem(ya);try{_c.map=_raw?JSON.parse(_raw):{}}catch{_c.map={}}}_c.map[e]||(_c.map[e]={}),_c.map[e][t]||(_c.map[e][t]=0),_c.map[e][t]++,_c.dirty=!0;if(_c.map[e][t]>li){_c.map[e][t]=0;const _k=e;if(!_c.locks[_k]){_c.locks[_k]=!0;this.sendLog(e,t).catch(()=>{}).then(()=>{delete _c.locks[_k]})}}if(!_c.timer)_c.timer=setTimeout(()=>{_c.timer=0;if(!_c.dirty)return;_c.dirty=!1;try{q.setItem(ya,JSON.stringify(_c.map)).catch(()=>{})}catch(_x){}},5e3)}catch(_e){}}'''))
+
+# 34) Z(): sau #14 chỉ còn đếm requestCount mà không ai đọc ⇒ bỏ 46 thao tác storage mỗi lô.
+PATCHES.append((
+    "34. Z(): bỏ đếm requestCount (không còn tác dụng sau #14) - bớt 46 I/O mỗi lô",
+    r'''Z=async()=>{try{const n=await q.getItem("requestCount")||0;await q.setItem("requestCount",n>1e4?1:n+1)}catch(_e){}}''',
+    r'''Z=async()=>{}'''))
+
+# ---------------------------------------------------------------------------
 # 20-22) Ba lỗi đọc từ log thật (console-1796119063831.log): làm SW ném
 #       ReferenceError/TypeError trong vòng crawl comment ⇒ SW bị Chrome kill sớm.
 # ---------------------------------------------------------------------------

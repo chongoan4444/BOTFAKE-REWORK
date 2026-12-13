@@ -60,6 +60,32 @@ node patches/tests/run-all.js     # 13 kiểm tra hành vi: ctxFromHtml 7→2 v�
 python3 patches/audit-current.py  # kiểm ngữ nghĩa: mẫu có hại = 0, fallback còn nguyên
 ```
 
+
+### Tối ưu hiệu năng / rủi ro (đợt 2) — #25–#34
+
+| # | Sửa gì | Vì sao |
+|---|---|---|
+| 25 | `ctxFromHtml` gọi `__ctxAudit()` cuối hàm → `[CTX] thieu token: …` | 6 `catch{}` rỗng trước đây giấu việc thiếu token |
+| 26 | Tải bundle bị **429/5xx** → log `[DOCID] tai bundle bi chan: HTTP xxx` | Trước đây `return null` im lặng ⇒ "doc_id tự nhiên mất" |
+| 27 | `makeErrorHandler` không nuốt lỗi parse | Giữ tín hiệu `Please re-open browser` |
+| 28 | Offscreen tối đa **2** lời gọi song song (hàng đợi RAM) | Hết dồn listener khi SW vừa tỉnh |
+| 31a/31b | `graphql()` / `graphqlbatch()` **chỉ retry 1 lần** | `hasRetried` trước đây bị bỏ qua ⇒ có thể retry vòng, spam FB |
+| 33 | `externalGraphLog`: gộp trong RAM, ghi storage **mỗi 5 s** | Đo được: 50 dòng log = 0 `setItem` (trước: 50) |
+| 34 | `Z()` → no-op | Sau #14 `requestCount` không còn ai đọc; bớt 46 I/O mỗi lô |
+
+**Đo lại (harness `patches/tests/optimizations.js`, tất cả PASS):**
+
+| Kiểm tra | Kết quả |
+|---|---|
+| 50 dòng log ⇒ số lần `setItem` | **0** ngay, **1** sau 5 s (trước: 50) |
+| số lần `getItem` khi log 50 dòng | **1** |
+| 6 lời gọi offscreen song song | tối đa **2** cùng lúc, cả 6 đều trả kết quả |
+| GraphQL retry | dừng sau **1** lần, có log `da retry 1 lan van loi` |
+| `Z()` | `Z=async()=>{}` — không còn `requestCount` |
+
+**Còn để ngỏ (cần bạn quyết):** #29 (`base_*` khi `lastLoadHtmlAt` null — tăng rủi ro token cũ),
+#30 (`uploadBlocked` 7 ngày → 12 h), #32 (`Sec-Ch-Ua` giả cứng Chrome 122/macOS — rủi ro cao).
+
 Đánh giá tổng thể bản vá (kể cả các điểm yếu chưa xử lý): `patches/DANH-GIA-BAN-VA.md`.
 
 
