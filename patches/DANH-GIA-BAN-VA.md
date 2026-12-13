@@ -1,4 +1,9 @@
-# Đánh giá bản vá hiện tại (0.5.62_0-fixed, 70 mục)
+# Đánh giá bản vá hiện tại (0.5.62_0-fixed, 70 mục / **59+1 bật mặc định**)
+
+
+> **RÚT LẠI MỘT PHẦN (2026-12-12):** #49a và #52–#60 **mặc định TẮT**. Trên Chrome thật chúng
+> làm **gửi tin không đi** (kèm lỗi FB #10). Xem `patches/CANH-BAO-TREO-GUI-TIN.md`.
+> Các con số dưới đây tính trên **bản mặc định** trừ khi ghi khác.
 
 Ngày: 2026-12-12 · Nguồn: `0.5.62_0` (gốc, 412.772 B) → `0.5.62_0-fixed` (420.511 B, **+1,87 %**)
 Script: `patches/patch-0.5.62.py` · Kiểm tra: `patches/verify-patched.sh`, `patches/audit-current.py`

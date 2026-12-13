@@ -55,22 +55,12 @@ need=[("[SEND_COMMENT] FAIL","không nuốt lỗi (#3)"),
       ('[THREAD_MAPPING] findAllBlockActions loi','ec(): logger -> C (#46)'),
       ('Promise.reject("MALFORMED_LOAD_THREADS_RESPONSE")','getFacebookThreads: Project -> Promise (#47)'),
       ('product_id:this.convId','Ml.get(): productId -> convId (#48c)'),
-      ('!this.ctx.userID)return','listen(): loggedIn -> userID (#49a)'),
       ('graphqlbatch(Dc,Tc,a).then(_r=>','listen(): .always -> then (#49b)'),
       ('graphqlbatch(Rc,Sc,a).then(_r=>','load_list_messages: .always -> then (#49c)'),
       ('[INBOX_VIEW_URL] khong xac dinh duoc phien ban UI','makeInboxViewUrl có default (#51a)'),
       ('new Promise(async(a,r)=>{try{const s=await this.base.restoreBase','init() bọc try toàn bộ (#51b)'),
       ('[INBOX_INIT] loi khoi tao - khong de promise treo','init() không để promise treo (#51b+)'),
       ('BUILD_SEND_PARAMS_ERROR','sendInbox() không treo khi build params lỗi (#51c)'),
-      ('async load_html(e){const t=await k(e);await this.ctxFromHtml(t)}','load_html await ctxFromHtml (#52)'),
-      ('await e.base.ctxFromHtml(t);var a=t.match(','Gl.send await ctxFromHtml(t) (#53)'),
-      ('await e.base.ctxFromHtml(d);const f=d.match(','Gl.send await ctxFromHtml(d) (#54)'),
-      ('await l.base.ctxFromHtml(h);try{const u=l.base.parseFbRes(h)','Bm.send await ctxFromHtml (#55)'),
-      ('await u.ctxFromHtml(t);const m=new GraphQL(','createPageContext await ctxFromHtml (#56)'),
-      ('getProfileSetting(t);return this.unblock(a.id)','handle() return unblock (#57)'),
-      ('return o.trigger_post_to_pancake(f,d.node.last_modified_at)','loadPosts chờ rescue_mode (#58)'),
-      ('return D.send().catch(_e=>','SEND_STICKER_COMMENT bắt lỗi (#59)'),
-      ('km(I).then($=>{return $.send(D,e,y,b,A,v)})','REPLY_INBOX_PHOTO return send (#60)'),
       ('async clearUploadBlocked(e){','có clearUploadBlocked (#61a)'),
       ('&&await s.clearUploadBlocked(t)','doUpload xoá dấu chặn (#61b)'),
       ('[UPLOAD_BLOCKED] upload thanh cong','log khi xoá dấu chặn (#61a)')]
@@ -81,21 +71,40 @@ for needle,label in need:
     print(("   [x] " if got else "   [ ] KHÔNG ") + label)
 for bad, label in [('this.pageId}/inbox`}}loadResource', 'makeInboxViewUrl không còn thiếu default (#51a)'),
                    ('.always(', 'không còn .always() (#49)'),
-                   ('ctx.loggedIn', 'không còn ctx.loggedIn (#49a)'),
                    ('logger.ferror', 'không còn logger.ferror (#46)'),
                    ('Project.reject', 'không còn Project.reject (#47)'),
                    ('product_id:productId', 'không còn productId (#48c)'),
                    ('this.he.decode', 'không còn this.he (#48a)'),
                    ('data=JSON.parse(n),data', 'không còn data không khai báo (#45)'),
-                   (';e.base.ctxFromHtml(t);var a=t.match(', 'không còn ctxFromHtml không await (#53)'),
-                   (';e.base.ctxFromHtml(d);const f=d.match(', 'không còn ctxFromHtml không await (#54)'),
-                   (');l.base.ctxFromHtml(h);try{', 'không còn ctxFromHtml không await (#55)'),
-                   ('A=()=>{var D=new Gl(e,_,g,I,y,b,v);D.send()}', 'không còn send() trần (#59)'),
-                   ('km(I).then($=>{$.send(D,e,y,b,A,v)})', 'không còn send() bỏ rơi (#60)')]:
+                   ]:
     if bad in s:
         print('   [ ] KHÔNG ' + label); ok = False
     else:
         print('   [x] ' + label)
+# ---- nhóm mặc định TẮT: kiểm theo đúng chế độ của bản đang có ----
+RISKY_ON = 'await e.base.ctxFromHtml(t);var a=t.match(' in s
+LISTEN_ON = 'this.shouldStop||!this.ctx.userID' in s
+print("   [i] #52-#60 (đường gửi):", "BẬT (--risky)" if RISKY_ON else "TẮT (mặc định, an toàn)")
+print("   [i] #49a (listen):      ", "BẬT (--listen-fix)" if LISTEN_ON else "TẮT (mặc định, an toàn)")
+_risky_absent = ['await l.base.ctxFromHtml(h)',
+                 'await e.base.ctxFromHtml(t);var a=t.match(',
+                 'await e.base.ctxFromHtml(d);const f=d.match(',
+                 'async load_html(e){const t=await k(e);await this.ctxFromHtml(t)}',
+                 'await u.ctxFromHtml(t);const m=new GraphQL(',
+                 'return this.unblock(a.id)',
+                 'return o.trigger_post_to_pancake(',
+                 'return D.send().catch(',
+                 'km(I).then($=>{return $.send(D,e,y,b,A,v)})']
+if not RISKY_ON:
+    for nd in _risky_absent:
+        if nd in s:
+            print('   [ ] KHÔNG đường gửi lại bị thêm await: ' + nd[:50]); ok = False
+    print('   [x] đường gửi giống bản gốc (không có await thêm)')
+if not LISTEN_ON and 'ctx.loggedIn' not in s:
+    print('   [ ] KHÔNG listen() đã bị bật ngoài ý muốn'); ok = False
+if not LISTEN_ON and 'ctx.loggedIn' in s:
+    print('   [x] listen() giữ nguyên bản gốc')
+
 zi = s.index('Z=async()=>')
 if 'Fs(' in s[zi:zi+60]:
     print('   [ ] KHÔNG Z() vẫn gọi Fs()'); ok = False

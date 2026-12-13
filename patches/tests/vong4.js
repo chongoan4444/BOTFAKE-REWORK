@@ -88,15 +88,24 @@ function grab(sig) {
   console.log('49) listen(): không còn .always, điều kiện dừng có thật');
   {
     check('không còn `.always(` trong file', !/\.always\(/.test(src));
-    check('không còn `ctx.loggedIn`', !/ctx\.loggedIn/.test(src));
-    check('dùng ctx.userID', /listen\(e\)\{if\(this\.shouldStop\|\|!this\.ctx\.userID\)return;/.test(src));
-    // chạy thật listen() khi chưa có userID
-    const m = grab('listen(e){');
+    // #49a mặc định TẮT (xem patch-0.5.62.py). Chỉ kiểm phần đang bật.
+    const listenOn = /listen\(e\)\{if\(this\.shouldStop\|\|!this\.ctx\.userID\)return;/.test(src);
+    if (listenOn) {
+      check('ĐÃ BẬT #49a: không còn ctx.loggedIn', !/ctx\.loggedIn/.test(src));
+      check('ĐÃ BẬT #49a: dùng ctx.userID', true);
+    } else {
+      check('ĐANG TẮT #49a: listen() giữ nguyên bản gốc (an toàn)', /ctx\.loggedIn/.test(src));
+      console.log('      → bỏ qua phần chạy thử listen() vì mục này mặc định tắt');
+    }
+    const m = listenOn ? grab('listen(e){') : '';
+    if (!listenOn) { /* bản gốc: chỉ kiểm cấu trúc, không chạy thử */ }
     let called = false;
     const cls = new Function('setTimeout', `return class { constructor(){this.ctx={};this.shouldStop=false} ${m} graphqlbatch(){called=true;return Promise.resolve('')} }`)(() => {});
-    const o = new cls();
-    o.listen();
-    check('chưa có userID thì không gửi request', called === false);
+    if (m) {
+      const o = new cls();
+      o.listen();
+      check('chưa có userID thì không gửi request', called === false);
+    }
   }
 
   // ---------------- #50 sa()

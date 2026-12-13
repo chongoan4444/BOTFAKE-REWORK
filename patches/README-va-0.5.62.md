@@ -4,11 +4,20 @@ Bản `0.5.62_0` là **extension chính thức của Pancake (pancake.vn)**, nê
 **những điểm nhỏ, cục bộ, không đổi giao thức với app Pancake**. Không viết lại extension,
 không đổi tên message, không thêm quyền, không sửa `manifest` ngoài việc bỏ `update_url`.
 
+> ## ⚠ ĐỌC TRƯỚC KHI DÙNG — 2026-12-12
+> Hai nhóm mục vá của tôi **đã làm hỏng đường gửi tin** trên Chrome thật:
+> **#49a** (bật `listen()` trong inbox) và **#52–#60** (thêm `await` vào đường gửi).
+> Cả hai nay **MẶC ĐỊNH TẮT**. Chi tiết + cách dựng bản an toàn: `patches/CANH-BAO-TREO-GUI-TIN.md`.
+>
+> ```bash
+> python3 patches/patch-0.5.62.py     # bản an toàn (không có #49a, không có #52–#60)
+> ```
+
 ## Cách build + cài
 
 ```bash
-python3 patches/patch-0.5.62.py          # tạo ./0.5.62_0-fixed từ ./0.5.62_0
-bash    patches/verify-patched.sh        # node --check + vm.Script + 72 dấu hiệu vá
+python3 patches/patch-0.5.62.py          # tạo ./0.5.62_0-fixed (mặc định: an toàn)
+bash    patches/verify-patched.sh        # node --check + vm.Script + dấu hiệu vá (kiểm theo chế độ)
 ```
 
 Script in ra từng mục vá, chạy `node --check`, và **bỏ qua** (ghi `KHÔNG khớp`) mục nào không

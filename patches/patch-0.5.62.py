@@ -26,6 +26,14 @@ import sys
 
 SRC_NAME = "assets/background.js-EHsGnyIc.js"
 
+# Các mục thêm `await` vào đường gửi tin — TẮT mặc định, xem --risky.
+# Đã đối chứng bằng Node: bản gốc gửi được (SENT) kể cả khi ctxFromHtml reject/treo;
+# sau khi thêm await thì promise treo vĩnh viễn => app không nhận SUCCESS/FAILURE nào.
+RISKY_SKIP = ["52", "53", "54", "55", "56", "57", "58", "59", "60"]
+
+# #49a bật lại listen() — cũng TẮT mặc định, xem --listen-fix
+LISTEN_SKIP = ["49a"]
+
 # ---------------------------------------------------------------- patches
 # (nhãn, chuỗi gốc, chuỗi thay thế) — mỗi mục phải khớp ĐÚNG 1 lần.
 
@@ -309,8 +317,20 @@ PATCHES.append((
 
 # 49a) listen(): `this.ctx.loggedIn` KHÔNG BAO GIỜ được gán (xuất hiện đúng 1 lần
 #      trong toàn bộ extension) ⇒ `!undefined` luôn đúng ⇒ listen() return ngay dòng 1.
+# 49a — RÚT LẠI (2026-12-12). ĐÂY LÀ LỖI CỦA TÔI, không phải lỗi của extension.
+#
+#   `ctx.loggedIn` không bao giờ được gán ⇒ listen() chết ngay dòng 1. Tôi đã sửa thành
+#   `ctx.userID` với ý "làm cho listen() chạy lại". Nhưng:
+#     • `ctx.userID` trong class Oc CHỈ được gán khi html inbox có `"USER_ID"`. Không có thì
+#       nó là `undefined` ⇒ listen() vẫn chết y như cũ (không lỗi, nhưng cũng vô nghĩa);
+#     • khi html CÓ USER_ID thì listen() SỐNG, tự gọi `api/graphqlbatch/` liên tục
+#       (200ms → 3 phút) và đẻ ra `Oc` mới nếu `start()` bị gọi lại ⇒ tranh phiên với
+#       đường gửi tin của chính extension và của app Pancake.
+#   Hệ quả đã gặp trên Chrome thật: "mấy bản vừa rồi đều bị lỗi gửi không được"
+#   (kèm lỗi FB #10 "ứng dụng khác đang kiểm soát thread").
+#   ⇒ Mặc định KHÔNG sửa nữa. Bật lại: --listen-fix
 PATCHES.append((
-    "49a. listen(): `ctx.loggedIn` -> `ctx.userID` (điều kiện dừng có thật)",
+    "49a. listen(): `ctx.loggedIn` -> `ctx.userID` (MẶC ĐỊNH TẮT — xem --listen-fix)",
     r'''listen(e){if(this.shouldStop||!this.ctx.loggedIn)return;''',
     r'''listen(e){if(this.shouldStop||!this.ctx.userID)return;'''))
 
@@ -648,8 +668,14 @@ def main():
     ap.add_argument("--no-ctx", dest="no_ctx", action="store_true",
                     help="không vá mục 19 (ctxFromHtml) — giữ nguyên bản gốc")
     ap.add_argument("--skip", dest="skip", default="",
-                    help="bỏ qua các mục theo tiền tố số, ví dụ: --skip 48,49 "
-                         "(mặc định vá tất cả)")
+                    help="bỏ qua thêm các mục theo tiền tố số, ví dụ: --skip 48,49")
+    ap.add_argument("--listen-fix", dest="listen_fix", action="store_true",
+                    help="BẬT lại #49a (làm listen() trong inbox sống dậy). TẮT mặc định: "
+                         "đã xác nhận trên Chrome thật là làm hỏng đường gửi tin.")
+    ap.add_argument("--risky", dest="risky", action="store_true",
+                    help="BẬT các mục vòng 6 (#52-#60) — nhóm này thêm await vào "
+                         "đường GỬI TIN. Đã xác nhận trên Chrome thật: bật lên thì "
+                         "gửi tin bị treo. Chỉ dùng nếu bạn tự đối chứng được.")
     args = ap.parse_args()
 
     if not os.path.isdir(args.src):
@@ -668,6 +694,14 @@ def main():
     size0 = len(text)
     applied, skipped = [], []
     _skip = [x.strip() for x in args.skip.split(",") if x.strip()]
+    if not args.listen_fix:
+        _skip = _skip + LISTEN_SKIP
+    if not args.risky:
+        # vòng 6 thêm `await` vào đường gửi; trên Chrome thật việc này làm tin nhắn
+        # KHÔNG ĐI (ctxFromHtml chậm/treo ⇒ promise không bao giờ settle). Mặc định TẮT.
+        _skip = _skip + RISKY_SKIP
+        print("  [i] Nhóm #52-#60 (vòng 6) đang TẮT vì đã xác nhận làm treo đường gửi.")
+        print("      Bật lại: python3 patches/patch-0.5.62.py --risky\n")
 
     print(f"  Bỏ qua theo --skip: {', '.join(_skip) if _skip else '(không)'}")
     for label, old, new in PATCHES:

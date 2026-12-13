@@ -14,6 +14,33 @@ process.on('unhandledRejection', e => dropped.push(e && (e.errorDescription || e
 let failed = 0;
 const check = (n, c, d) => { console.log((c ? '  [x] ' : '  [ ] FAIL ') + n + (d ? '  — ' + d : '')); if (!c) failed++; };
 
+// #52-#60 mặc định TẮT trong patch-0.5.62.py (xem --risky): thêm `await` vào đường gửi
+// làm tin nhắn KHÔNG ĐI khi ctxFromHtml chậm/treo. Harness này vì thế có 2 chế độ.
+const ON = src.includes('await e.base.ctxFromHtml(t);var a=t.match(');
+if (!ON) {
+  console.log('[i] Nhóm #52-#60 đang TẮT trong bản này (mặc định an toàn).');
+  console.log('    Chỉ kiểm: đường gửi phải GIỐNG bản gốc (không thêm await nào).\n');
+  // chỉ kiểm ĐÚNG những chỗ #52-#60 từng thêm await — không kiểm cả file,
+  // vì bản gốc vốn đã có `await e.base.ctxFromHtml(s)` trong Bm.startup() (đúng).
+  check('Bm.send: không thêm await ctxFromHtml (an toàn như gốc)',
+    !src.includes('await l.base.ctxFromHtml(h)'));
+  check('Gl.send: không thêm await ctxFromHtml(t) (an toàn như gốc)',
+    !src.includes('await e.base.ctxFromHtml(t);var a=t.match('));
+  check('Gl.send: không thêm await ctxFromHtml(d) (an toàn như gốc)',
+    !src.includes('await e.base.ctxFromHtml(d);const f=d.match('));
+  check('load_html: không thêm await ctxFromHtml (an toàn như gốc)',
+    !src.includes('async load_html(e){const t=await k(e);await this.ctxFromHtml(t)}'));
+  check('createPageContext: không thêm await (an toàn như gốc)',
+    !src.includes('await u.ctxFromHtml(t);const m=new GraphQL('));
+  check('REPLY_INBOX_PHOTO: trả về gốc (không return $.send)',
+    !src.includes('km(I).then($=>{return $.send(D,e,y,b,A,v)})'));
+  check('loadPosts: trả về gốc (không return trigger_post_to_pancake)',
+    !src.includes('return o.trigger_post_to_pancake(f,d.node.last_modified_at)'));
+  console.log(failed ? `\n${failed} kiểm tra THẤT BẠI` : '\nTẤT CẢ OK');
+  process.exit(failed ? 1 : 0);
+}
+console.log('[i] Nhóm #52-#60 đang BẬT (--risky). Kiểm đầy đủ.\n');
+
 // cắt 1 method theo tiền tố (đếm ngoặc nhọn)
 function grab(sig, text = src) {
   const i = text.indexOf(sig);
