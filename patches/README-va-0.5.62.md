@@ -105,6 +105,27 @@ gốc retry mãi, bản vá dừng sau 12 chu kỳ và in `[STATUS] van thieu th
   `facebook.com` khi gửi nhiều tin liên tiếp, **nhưng** chạm vùng đổi profile ⇒ cần bạn đồng ý.
 * `La`/`Fa` (cache InboxNormal) không bao giờ dọn — dọn sẽ làm chậm lần gửi sau, nên **không** vá.
 
+
+### Rà soát vòng 3 — parse dữ liệu & watchdog (#41–#44)
+
+| # | Sửa gì | Vì sao |
+|---|---|---|
+| 41 | `isUploadBlocked`: `JSON.parse` có try, cache hỏng thì **xoá key** + log | Đây là chỗ **quyết định retry khi tin nhắn lỗi** (`1545012/1545006`). Cache hỏng ⇒ ném ⇒ tin fail không rõ lý do ⇒ đúng kiểu "thỉnh thoảng, phải gỡ cài lại" |
+| 42a–d | `cachefeedbackId` / `feedbackFromCache` (post + live): parse an toàn, **giới hạn 200 entry** | `setItem` trước đây **không bao giờ xoá** ⇒ object phình theo tháng, mỗi lần ghi là read+write cả object |
+| 43 | `listen()`: `if(t.shouldStop) return` trước khi hẹn giờ lại | Stop listener khi batch đang bay ⇒ nhánh lỗi **hẹn giờ mới** ⇒ vòng poll **sống lại mỗi ~50–250 ms mãi mãi** |
+| 44 | `Wa` (referer): cache RAM `self.__refCache` + giới hạn **300 entry** | Mỗi lần đổi referer = 1 read + 1 write **toàn bộ** object, không giới hạn |
+
+**Harness `patches/tests/vong3.js`** (đã chạy, PASS):
+* cache `uploadBlocked` hỏng ⇒ **không ném**, trả `false`, **xoá key**
+* cache tốt còn hạn ⇒ `true`; hết hạn ⇒ `false`; không có cache ⇒ `false`
+* ghi **300** feedback ⇒ còn đúng **200** entry, entry mới nhất vẫn còn
+* `listen()` không còn nhánh hẹn giờ vô điều kiện
+* `Wa` đọc RAM trước, giới hạn 300
+
+**Đã kiểm tra không phá gì:** `RUN_STRING_TIMEOUT`, `__rsfMap`, `__rsfObj`, `__rsfQ`,
+`__logCache`, `Z` no-op, `inboxNormals`, `pancGlobalWorker`, `generateUsid(){return null}`,
+`Sec-Ch-Ua` gốc, doc_id 5 h, `uploadBlocked` 7 ngày — **tất cả còn nguyên**.
+
 Đánh giá tổng thể bản vá (kể cả các điểm yếu chưa xử lý): `patches/DANH-GIA-BAN-VA.md`.
 
 

@@ -208,6 +208,54 @@ __CTX_SUBS = [
 ]
 
 # ---------------------------------------------------------------------------
+# 41-44) Rà soát vòng 3 (patches/RA-SOAT-VONG-3.md): parse storage không bảo vệ
+#        và watchdog có thể sống lại sau khi stop.
+#        Tất cả đều bọc try + giới hạn, KHÔNG đổi hành vi khi dữ liệu tốt.
+# ---------------------------------------------------------------------------
+
+# 41) isUploadBlocked(): JSON.parse không try, nằm trên đường quyết định retry khi tin lỗi.
+PATCHES.append((
+    "41. isUploadBlocked: parse có bảo vệ (cache hỏng không làm fail tin nhắn)",
+    r'''async isUploadBlocked(e){let t=await q.getItem("uploadBlocked");if(t){t=JSON.parse(t);const a=t[e];return(a&&a.expiredAt)>Date.now()}return!1}''',
+    r'''async isUploadBlocked(e){try{let t=await q.getItem("uploadBlocked");if(t){t=JSON.parse(t);const a=t[e];return!(!a||!(a.expiredAt>Date.now()))}}catch(_e){try{C.warning("[UPLOAD_BLOCKED] cache hong - da xoa: "+String(_e&&_e.message||_e))}catch(_x){}try{await q.removeItems(["uploadBlocked"])}catch(_x){}}return!1}'''))
+
+# 42a) cachefeedbackId (postViewShare): parse không try + object phình vĩnh viễn.
+PATCHES.append((
+    "42a. cachefeedbackId(post): parse an toàn + giới hạn 200 entry",
+    r'''U(this,"cachefeedbackId",async()=>{const e=await q.getItem("postViewShare");let t=e?JSON.parse(e):{};t[this.postId]=this.feedbackId,q.setItem("postViewShare",JSON.stringify(t))})''',
+    r'''U(this,"cachefeedbackId",async()=>{try{const e=await q.getItem("postViewShare");let t={};try{t=e?JSON.parse(e):{}}catch{t={}}t[this.postId]=this.feedbackId;const _k=Object.keys(t);if(_k.length>200){for(let _i=0;_i<_k.length-200;_i++)delete t[_k[_i]]}q.setItem("postViewShare",JSON.stringify(t))}catch(_e){try{C.warning("[FBID] khong luu duoc feedback id: "+String(_e&&_e.message||_e))}catch(_x){}}})'''))
+
+# 42b) feedbackFromCache (postViewShare): parse không try.
+PATCHES.append((
+    "42b. feedbackFromCache(post): parse an toàn",
+    r'''U(this,"feedbackFromCache",async()=>{const e=await q.getItem("postViewShare");return e&&JSON.parse(e)[this.postId]||null})''',
+    r'''U(this,"feedbackFromCache",async()=>{try{const e=await q.getItem("postViewShare");if(!e)return null;return JSON.parse(e)[this.postId]||null}catch{return null}})'''))
+
+# 42c) cachefeedbackId (liveStreamFeedback): như 42a.
+PATCHES.append((
+    "42c. cachefeedbackId(live): parse an toàn + giới hạn 200 entry",
+    r'''U(this,"cachefeedbackId",async()=>{const e=await q.getItem("liveStreamFeedback");let t=e?JSON.parse(e):{};t[this.videoId]=this.feedbackId,q.setItem("liveStreamFeedback",JSON.stringify(t))})''',
+    r'''U(this,"cachefeedbackId",async()=>{try{const e=await q.getItem("liveStreamFeedback");let t={};try{t=e?JSON.parse(e):{}}catch{t={}}t[this.videoId]=this.feedbackId;const _k=Object.keys(t);if(_k.length>200){for(let _i=0;_i<_k.length-200;_i++)delete t[_k[_i]]}q.setItem("liveStreamFeedback",JSON.stringify(t))}catch(_e){try{C.warning("[FBID] khong luu duoc feedback id live: "+String(_e&&_e.message||_e))}catch(_x){}}})'''))
+
+# 42d) feedbackFromCache (liveStreamFeedback): parse không try.
+PATCHES.append((
+    "42d. feedbackFromCache(live): parse an toàn",
+    r'''U(this,"feedbackFromCache",async()=>{const e=await q.getItem("liveStreamFeedback");return e&&JSON.parse(e)[this.videoId]||null})''',
+    r'''U(this,"feedbackFromCache",async()=>{try{const e=await q.getItem("liveStreamFeedback");if(!e)return null;return JSON.parse(e)[this.videoId]||null}catch{return null}})'''))
+
+# 43) listen(): sau khi stop, nhánh lỗi vẫn hẹn giờ mới => vòng poll sống lại mãi mãi.
+PATCHES.append((
+    "43. listen(): không hẹn giờ lại nếu đã stop (hết vòng poll sống lại)",
+    r'''if(s!="success"){t.currentlyRunning=setTimeout(t.listen.bind(t),Math.random()*200+50);return}''',
+    r'''if(s!="success"){if(t.shouldStop)return;t.currentlyRunning=setTimeout(t.listen.bind(t),Math.random()*200+50);return}'''))
+
+# 44) Wa.set: mỗi lần đổi referer là 1 read + 1 write toàn bộ object, không giới hạn kích thước.
+PATCHES.append((
+    "44. referer: cache RAM + giới hạn 300 entry (bớt read/write mỗi lần gửi)",
+    r'''Wa=function(){return{set:async(e,t)=>{const a=await _n();return a[e]=t,await Ic(a),t},get:async e=>(await _n())[e]}}()''',
+    r'''Wa=function(){const _c=()=>self.__refCache||(self.__refCache={});const _trim=a=>{const _k=Object.keys(a);if(_k.length>300)for(let _i=0;_i<_k.length-300;_i++)delete a[_k[_i]];return a};return{set:async(e,t)=>{try{const a=_c();if(!Object.keys(a).length){const r=await _n();Object.assign(a,r||{})}a[e]=t,_trim(a);try{await Ic(a)}catch(_x){}return t}catch(_e){return t}},get:async e=>{try{const a=_c();if(Object.keys(a).length)return a[e];const r=await _n();Object.assign(a,r||{});return a[e]}catch(_e){return null}}}}()'''))
+
+# ---------------------------------------------------------------------------
 # 35-40) Rà soát vòng 2 (patches/RA-SOAT-VONG-2.md).
 #   35/36/37/39/40 = sửa lỗi thật + I/O chết, KHÔNG đổi control flow.
 #   38 = tối ưu đọc trang profile (tách riêng, có cờ --no-profile)

@@ -46,7 +46,11 @@ need=[("[SEND_COMMENT] FAIL","không nuốt lỗi (#3)"),
       ('sau 12 lan thu - dung','ks() dừng sau 12 lần (#35)'),
       ('_p.catch&&_p.catch','yc() bọc catch (#36)'),
       ('[REQ] ','log timeout request (#37)'),
-      ('__caSet','cache ảnh giới hạn 50 (#40)')]
+      ('__caSet','cache ảnh giới hạn 50 (#40)'),
+      ('[UPLOAD_BLOCKED] cache hong','parse cache upload an toàn (#41)'),
+      ('[FBID] khong luu duoc feedback id','cache feedback an toàn + 200 entry (#42)'),
+      ('if(s!="success"){if(t.shouldStop)return','listen() không hồi sinh sau stop (#43)'),
+      ('self.__refCache','referer cache RAM + 300 (#44)')]
 ok=True
 for needle,label in need:
     got = needle in s

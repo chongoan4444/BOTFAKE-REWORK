@@ -83,5 +83,13 @@ try {
   check('status-retry.js', false, String(e.message).split('\n')[0]);
 }
 
+console.log('7) vòng 3 (#41/#42/#43/#44)');
+try {
+  const out = execFileSync(process.execPath, [path.join(here, 'vong3.js'), FIX], {encoding: 'utf8'});
+  check('vong3.js: tất cả PASS', !/\[ \] FAIL/.test(out));
+} catch (e) {
+  check('vong3.js', false, String(e.message).split('\n')[0]);
+}
+
 console.log(failed ? `\n${failed} kiểm tra THẤT BẠI` : '\nTẤT CẢ OK');
 process.exit(failed ? 1 : 0);
